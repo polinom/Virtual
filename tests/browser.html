@@ -15,7 +15,7 @@
 <script type="module">
   import { load } from "./host.mjs"
   const files = await Promise.all(
-    ["module.wasm", "index.html", "editor.js", "style.css"].map(async (path) => ({
+    ["module.wasm", "index.html", "editor.js", "style.css", "bank.js"].map(async (path) => ({
       path,
       bytes: new Uint8Array(await (await fetch("../build/Virtual.wclap/" + path)).arrayBuffer()),
     })),

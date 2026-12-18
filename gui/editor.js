@@ -1,3 +1,5 @@
+import bank from "./bank.js"
+
 // Hosts may size the iframe to 75% of the requested logical bounds.
 function fit() {
   const zoom = Math.min(1, innerWidth / 1060, innerHeight / 660)
@@ -400,12 +402,57 @@ function render() {
   const y = article.scrollTop
   article.replaceChildren(...{ Voice: voice, Effects: effects, Matrix: matrix, Advanced: advanced }[page]())
   article.scrollTop = y
-  $("aside").replaceChildren(...range(4).map((i) => knob("macro_control_" + (i + 1), "Macro " + (i + 1))))
+  $("aside").replaceChildren(...range(4).map((i) => knob("macro_control_" + (i + 1), patch.macros[i] || "Macro " + (i + 1))))
   $("#wheels").replaceChildren(knob("pitch_wheel", "Pitch"), knob("mod_wheel", "Mod"))
   $("#volume").value = params.volume.v
   $("#name").textContent = patch.name || "Untitled"
+  $("#browse").title = $("#name").textContent + " · Browse presets"
   mod()
 }
+
+const bankPanel = $("#bank")
+const browse = $("#browse")
+const currentPreset = () => bank.findIndex((item) => item.preset_name === patch?.name)
+function closeBank() {
+  bankPanel.hidden = true
+  browse.setAttribute("aria-expanded", "false")
+}
+function choose(index) {
+  closeBank()
+  if (!patch) return
+  release()
+  message(bank[(index + bank.length) % bank.length])
+}
+const cards = bank.map((item, index) => {
+  const card = button("", () => choose(index), "patch")
+  card.append(el("b", "", item.preset_name), el("span", "", item.comments))
+  return card
+})
+for (const style of new Set(bank.map((item) => item.preset_style))) {
+  const matching = cards.filter((_, i) => bank[i].preset_style === style)
+  $("#choices").append(group("sounds", el("h3", "", style), ...matching))
+}
+browse.onclick = () => {
+  if (!bankPanel.hidden) return closeBank()
+  const index = currentPreset()
+  cards.forEach((card, i) => card.setAttribute("aria-current", String(index === i)))
+  bankPanel.hidden = false
+  browse.setAttribute("aria-expanded", "true")
+  cards[Math.max(0, index)].focus({ preventScroll: true })
+}
+$("#previous").onclick = () => choose(Math.max(0, currentPreset()) - 1)
+$("#next").onclick = () => choose(currentPreset() + 1)
+$("#dismiss").onclick = closeBank
+document.addEventListener("pointerdown", (e) => {
+  if (!bankPanel.contains(e.target) && !browse.contains(e.target)) closeBank()
+})
+document.addEventListener("keydown", (e) => {
+  if (!bankPanel.hidden && e.key === "Escape") {
+    e.stopPropagation()
+    closeBank()
+    browse.focus()
+  }
+})
 for (const tab of document.querySelectorAll("nav button"))
   tab.onclick = () => {
     $("nav .active").classList.remove("active")

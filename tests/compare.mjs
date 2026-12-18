@@ -26,16 +26,25 @@ const cases = {
   glass,
 }
 
-for (const [name, settings] of Object.entries(cases)) {
-  const patch = structuredClone(original)
-  Object.assign(patch.settings, settings)
-  patch.preset_name = name
+const bank = JSON.parse(readFileSync("build/Virtual.wclap/bank.js", "utf8").slice("export default ".length))
+const generated = Object.entries(cases).map(([name, settings]) => ({
+  ...original,
+  preset_name: name,
+  settings: { ...original.settings, ...settings },
+}))
+for (const patch of [...bank, ...generated]) {
+  const name = patch.preset_name
   const host = await load(files)
   host.open()
   host.send(patch)
   assert.equal(host.messages.at(-1).name, name, host.messages.at(-1).error)
-  host.save()
-  writeFileSync("build/compare.vital", host.state)
+  // Test standalone files as shipped, including the defaulted parameters.
+  // Use serialized plugin state for the separate round-trip fixtures.
+  if (bank.includes(patch)) writeFileSync("build/compare.vital", JSON.stringify(patch))
+  else {
+    host.save()
+    writeFileSync("build/compare.vital", host.state)
+  }
   const stereo = new Float32Array(48000 * 2)
   host.note(69, 108 / 127)
   for (let i = 0; i < 375; i++) {

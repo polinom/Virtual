@@ -1,4 +1,4 @@
-# Virtual 0.1.0 preview
+# Virtual 0.1.1 preview
 
 Virtual is a modified, independent GPLv3 WebCLAP instrument. No affiliation or endorsement is implied. The license and third-party notices accompany the module. Distribute the corresponding source archive with the module.
 
@@ -6,3 +6,7 @@ Virtual is a modified, independent GPLv3 WebCLAP instrument. No affiliation or e
 * KISS FFT is copyright 2003–2010 Mark Borgerding, BSD-3-Clause. JSON for Modern C++ 3.1.2 is copyright 2013–2018 Niels Lohmann, MIT.
 * [CLAP headers at a47f6ba](https://github.com/free-audio/clap/tree/a47f6badb49d948fd009998f28309cdab78979c9) are provided under the MIT license in `vendor/clap/LICENSE`.
 * The new platform adapter, preset mapping, host integration, editor, tests and build scripts were added on 18 December 2026. See `LICENSE` for the GNU GPL version 3. The build omits the desktop application, accounts, web services and factory library.
+
+## Virtual Starter
+
+The twelve Virtual Starter presets and their generator are part of Virtual under GNU GPL version 3. The oscillator tables are generated from harmonic coefficients in `presets.py`. The inactive sample slot contains zeroes. No third-party preset files, recorded samples or factory wavetables are included. Copy `presets.py` to an empty folder and run `python3 presets.py` there to regenerate the standalone patches.

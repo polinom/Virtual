@@ -50,7 +50,13 @@ int main(int argc, char** argv) {
     float left[128]{}, right[128]{};
     float* stereo[2]{left,right};
     clap_audio_buffer_t buffer{stereo,nullptr,2,0,0};
-    clap_process_t block{0,128,nullptr,nullptr,&buffer,0,1,&events,&output};
+    clap_event_transport_t t{};
+    t.header={sizeof(t),0,CLAP_CORE_EVENT_SPACE_ID,CLAP_EVENT_TRANSPORT,0};
+    t.flags=CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE |
+            CLAP_TRANSPORT_HAS_TIME_SIGNATURE | CLAP_TRANSPORT_IS_PLAYING;
+    t.tempo=120;
+    t.tsig_num=t.tsig_denom=4;
+    clap_process_t block{0,128,&t,nullptr,&buffer,0,1,&events,&output};
     // Each side renders 1 second at 48 kHz, with release at frame 30720.
     constexpr int frames = 48000;
     std::vector<float> reference(frames*2), port(frames*2);
@@ -64,6 +70,7 @@ int main(int argc, char** argv) {
             midi.data[2]=0;
             events.ctx=(info.supported_dialects & CLAP_NOTE_DIALECT_CLAP) ? &on.header : &midi.header;
         }
+        t.song_pos_beats=std::llround(double(block.steady_time)*CLAP_BEATTIME_FACTOR/24000);
         check(p->process(p,&block)!=CLAP_PROCESS_ERROR,"process");
         events.ctx=nullptr;
         block.steady_time+=128;

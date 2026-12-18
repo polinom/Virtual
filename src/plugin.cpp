@@ -11,7 +11,7 @@ const char* const features[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEAT
                                CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 const clap_plugin_descriptor_t descriptor{
   CLAP_VERSION, "com.polinom.virtual", "Virtual", "polinom", "https://github.com/polinom/Virtual",
-  "", "", "0.1.0", "Spectral wavetable instrument", features
+  "", "", "0.1.1", "Spectral wavetable instrument", features
 };
 
 struct Instrument {
@@ -167,9 +167,15 @@ struct Instrument {
       if (entry.second) sources.push_back(entry.first);
     for (const auto& entry : patch->engine.getMonoModulationDestinations())
       if (entry.second && vital::Parameters::isParameter(entry.first)) targets.push_back(entry.first);
+    auto macros = json::array();
+    for (int i = 1; i <= vital::kNumMacros; ++i) {
+      const auto key = "macro" + std::to_string(i);
+      auto it = patch->document.find(key);
+      macros.push_back(it != patch->document.end() && it->is_string() ? *it : json(""));
+    }
     const auto& settings = patch->document.at("settings");
     send({{"name",patch->document.at("preset_name")}, {"params",std::move(list)},
-          {"tables",std::move(tables)}, {"lines",std::move(lines)},
+          {"tables",std::move(tables)}, {"lines",std::move(lines)}, {"macros",std::move(macros)},
           {"sources",sources}, {"targets",targets}, {"routes",settings.at("modulations")},
           {"sample",settings.at("sample").value("name",std::string("Sample"))}});
   }

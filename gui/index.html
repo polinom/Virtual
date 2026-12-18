@@ -22,7 +22,13 @@
         <button class="active">Voice</button><button>Effects</button><button>Matrix</button
         ><button>Advanced</button>
       </nav>
-      <span id="name">Opening…</span>
+      <div class="presets">
+        <button id="previous" aria-label="Previous preset">‹</button>
+        <button id="browse" title="Browse presets" aria-expanded="false" aria-controls="bank">
+          <span id="name">Opening…</span><span aria-hidden="true">▾</span>
+        </button>
+        <button id="next" aria-label="Next preset">›</button>
+      </div>
       <button id="init" title="Reset to the initial patch">Init</button>
       <button id="load">Import</button><button id="save">Export</button>
       <button id="refresh" title="Read the current host parameters" aria-label="Refresh">↻</button>
@@ -30,6 +36,15 @@
       <label class="master">Volume<input type="range" id="volume" min="0" max="7399.44" step="any" /></label>
     </header>
     <div id="notice" role="alert" hidden></div>
+    <section id="bank" aria-label="Virtual Starter" hidden>
+      <div class="bank-title">
+        <b>Virtual Starter</b>
+        <span>12 presets</span>
+        <button id="dismiss" aria-label="Close presets">×</button>
+      </div>
+      <div id="choices"></div>
+      <div class="bank-help">Choosing a sound replaces the current patch. Export edits first to keep them.</div>
+    </section>
     <main>
       <aside></aside>
       <article></article>

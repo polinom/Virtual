@@ -29,6 +29,7 @@ test: package
 	"$(OPENDAW)/node_modules/.bin/esbuild" "$(OPENDAW)/packages/studio/core-wasm/src/wclap/wclap-bridge.ts" --bundle --format=esm --platform=browser --outfile=build/bridge.mjs
 	node tests/bridge.mjs
 	node tests/example.mjs
+	node tests/presets.mjs
 
 .PHONY: compare
 REFERENCE ?= /Library/Audio/Plug-Ins/CLAP/Vital.clap
