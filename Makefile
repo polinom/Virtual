@@ -34,4 +34,4 @@ test: package
 REFERENCE ?= /Library/Audio/Plug-Ins/CLAP/Vital.clap
 compare: test
 	clang++ -std=c++17 -Ivendor/clap/include tests/native.cpp -o build/reference
-	build/reference "$(REFERENCE)" "$(REFERENCE)/Contents/MacOS/Vital"
+	node tests/compare.mjs "$(REFERENCE)"

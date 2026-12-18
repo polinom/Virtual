@@ -99,7 +99,6 @@ h.save()
 h.send({ export: true })
 assert.deepEqual(h.messages.at(-1), data(h.state))
 writeFileSync("build/test.vital", h.state)
-writeFileSync("build/test.f32", sineOut)
 const saved = Buffer.from(h.state).toString("base64")
 for (const damage of [
   (s) => {

@@ -1,0 +1,52 @@
+// Generate comparison inputs from original patches. Match the reference MIDI
+// velocity exactly and disable randomized phases for sample-wise comparisons.
+import assert from "node:assert/strict"
+import { readFileSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { load } from "./host.mjs"
+
+const reference = process.argv[2]
+const files = [{ path: "module.wasm", bytes: readFileSync("build/Virtual.wclap/module.wasm") }]
+const original = JSON.parse(readFileSync("build/test.vital"))
+const glass = {
+  ...JSON.parse(readFileSync("dist/Night Glass.vital")).settings,
+  osc_1_random_phase: 0,
+  osc_2_random_phase: 0,
+  osc_3_random_phase: 0,
+  velocity_track: 0,
+}
+const cases = {
+  sine: {},
+  harmonics: { wavetables: glass.wavetables },
+  filter: { filter_1_on: 1, filter_1_cutoff: 75, filter_1_resonance: 0.25 },
+  envelope: { env_1_attack: 0.4, env_1_decay: 0.92, env_1_sustain: 0.32 },
+  distortion: { distortion_on: 1, distortion_drive: 12, distortion_mix: 0.55 },
+  delay: { delay_on: 1, delay_tempo: 9, delay_dry_wet: 0.2, delay_feedback: 0.2 },
+  layered: { ...glass, osc_1_unison_voices: 1, reverb_on: 0, delay_on: 0 },
+  glass,
+}
+
+for (const [name, settings] of Object.entries(cases)) {
+  const patch = structuredClone(original)
+  Object.assign(patch.settings, settings)
+  patch.preset_name = name
+  const host = await load(files)
+  host.open()
+  host.send(patch)
+  assert.equal(host.messages.at(-1).name, name, host.messages.at(-1).error)
+  host.save()
+  writeFileSync("build/compare.vital", host.state)
+  const stereo = new Float32Array(48000 * 2)
+  host.note(69, 108 / 127)
+  for (let i = 0; i < 375; i++) {
+    if (i === 240) host.note(69)
+    host.process(128)
+    stereo.set(host.left, i * 128)
+    stereo.set(host.right, 48000 + i * 128)
+  }
+  host.close()
+  host.release()
+  writeFileSync("build/compare.f32", stereo)
+  console.log(name)
+  execFileSync("build/reference", [reference, reference + "/Contents/MacOS/Vital"], { stdio: "inherit" })
+}

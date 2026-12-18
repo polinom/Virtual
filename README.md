@@ -39,7 +39,7 @@ node tests/browser.cjs bundle
 ```
 
 - `make test` exercises note events, short buffers, automated pitch and modulation, preset rejection, all ten wavetable component types and state reload at 44.1, 48 and 96 kHz. It generates `dist/Night Glass.vital`, `.mid` and a ten-second, peak-normalized stereo `.wav` with a short fade.
-- `make compare` measures one second of a generated sine patch at 48 kHz against the installed reference. The printed correlation and residual describe only that patch. The installed binary and factory content stay outside the build.
+- `make compare` compares eight generated patches with the installed macOS reference (tested with 1.5.5). Each plays A4 for 640 ms followed by 360 ms of release at 48 kHz. Both channels must reach correlation above 0.999 and residual RMS below 0.001. The tests use fixed phases and cover harmonics, a filter, envelopes, distortion, delay and layered oscillators. These measurements apply only to those fixtures. The installed binary and factory content stay outside the build.
 - Browser tests use a loopback server and a fresh muted Chrome profile. They replace online catalogs with empty lists and exercise the file input fallback. The Studio test measures the audio signal, imports the MIDI part, saves and reopens a local project, checks the exported preset byte for byte and writes `build/Virtual.odb`. The bundle test reopens it in another fresh profile, checks the patch and audio, and reports aggregate browser renderer CPU usage during idle and playback.
 
 ## Compatibility and limits

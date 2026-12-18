@@ -1,5 +1,5 @@
 // Optional macOS reference probe. No GUI, preset library or installed assets
-// are copied. Only the original test patch from bridge.mjs is supplied.
+// are copied. Only generated comparison patches are supplied.
 #include <clap/clap.h>
 #include <algorithm>
 #include <cmath>
@@ -33,15 +33,15 @@ int main(int argc, char** argv) {
     clap_note_port_info_t info{};
     check(ports && ports->get(p,0,true,&info),"note port");
     const auto* state = static_cast<const clap_plugin_state_t*>(p->get_extension(p,CLAP_EXT_STATE));
-    std::ifstream file("build/test.vital",std::ios::binary);
+    std::ifstream file("build/compare.vital",std::ios::binary);
     clap_istream_t stream{&file,[](const clap_istream_t* s,void* b,uint64_t n) -> int64_t {
         auto& in = *static_cast<std::ifstream*>(s->ctx);
         in.read(static_cast<char*>(b),n);
         return in.gcount();
     }};
-    check(file && state && state->load(p,&stream),"load generated test.vital");
+    check(file && state && state->load(p,&stream),"load generated compare.vital");
     check(p->activate(p,48000,1,128) && p->start_processing(p),"activate");
-    clap_event_note_t on{{sizeof(on),0,0,CLAP_EVENT_NOTE_ON,0},-1,0,0,69,0.85};
+    clap_event_note_t on{{sizeof(on),0,0,CLAP_EVENT_NOTE_ON,0},-1,0,0,69,108.0/127.0};
     clap_event_midi_t midi{{sizeof(midi),0,0,CLAP_EVENT_MIDI,0},0,{0x90,69,108}};
     clap_input_events_t events{(info.supported_dialects & CLAP_NOTE_DIALECT_CLAP) ? &on.header : &midi.header,
         [](const clap_input_events_t* e) -> uint32_t {return e->ctx ? 1 : 0;},
@@ -51,28 +51,40 @@ int main(int argc, char** argv) {
     float* stereo[2]{left,right};
     clap_audio_buffer_t buffer{stereo,nullptr,2,0,0};
     clap_process_t block{0,128,nullptr,nullptr,&buffer,0,1,&events,&output};
-    std::vector<float> reference, port(48000);
-    std::ifstream rendered("build/test.f32",std::ios::binary);
-    check(bool(rendered.read(reinterpret_cast<char*>(port.data()),48000*sizeof(float))),"read Virtual render");
-    for(int i=0;i<375;++i) {
+    // Each side renders 1 second at 48 kHz, with release at frame 30720.
+    constexpr int frames = 48000;
+    std::vector<float> reference(frames*2), port(frames*2);
+    std::ifstream rendered("build/compare.f32",std::ios::binary);
+    check(bool(rendered.read(reinterpret_cast<char*>(port.data()),port.size()*sizeof(float))),"read Virtual render");
+    for(int i=0;i<frames/128;++i) {
+        if (i==240) {
+            on.header.type=CLAP_EVENT_NOTE_OFF;
+            on.velocity=0;
+            midi.data[0]=0x80;
+            midi.data[2]=0;
+            events.ctx=(info.supported_dialects & CLAP_NOTE_DIALECT_CLAP) ? &on.header : &midi.header;
+        }
         check(p->process(p,&block)!=CLAP_PROCESS_ERROR,"process");
         events.ctx=nullptr;
         block.steady_time+=128;
-        reference.insert(reference.end(),left,left+128);
+        for (int ch=0;ch<2;++ch)
+            std::copy_n(stereo[ch],128,reference.data()+frames*ch+128*i);
     }
-    double a=0,b=0,ab=0,error=0;
-    int cycles=0;
-    for(int i=0;i<48000;++i) {
-        const double x=reference[i],y=port[i];
-        a+=x*x; b+=y*y; ab+=x*y; error+=(x-y)*(x-y);
-        cycles+=i && x>=0 && reference[i-1]<0;
+    bool passed=true;
+    for (int ch=0;ch<2;++ch) {
+        double a=0,b=0,ab=0,error=0;
+        for(int i=ch*frames;i<(ch+1)*frames;++i) {
+            const double x=reference[i],y=port[i];
+            a+=x*x; b+=y*y; ab+=x*y; error+=(x-y)*(x-y);
+        }
+        const double correlation=ab/std::sqrt(a*b), residual=std::sqrt(error/frames);
+        std::printf("%c RMS %.8f vs %.8f, correlation %.8f, residual RMS %.8f\n",
+                    "LR"[ch],std::sqrt(a/frames),std::sqrt(b/frames),correlation,residual);
+        passed &= a>0 && b>0 && correlation>0.999 && residual<0.001;
     }
-    std::printf("CLAP dialect %u, reference %d crossings, RMS %.8f vs %.8f, correlation %.8f, residual RMS %.8f\n",
-                info.supported_dialects,cycles,std::sqrt(a/48000),std::sqrt(b/48000),ab/std::sqrt(a*b),std::sqrt(error/48000));
     p->stop_processing(p);
     p->deactivate(p);
     p->destroy(p);
     entry->deinit();
-    check(a>0 && b>0 && std::isfinite(a),"reference audio");
-    check(ab/std::sqrt(a*b)>0.999 && std::sqrt(error/48000)<0.001, "reference sine agreement");
+    check(passed,"stereo reference agreement");
 }
