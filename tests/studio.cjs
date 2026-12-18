@@ -58,7 +58,7 @@ module.exports = async (page) => {
         const c = await cpu()
         const time = performance.now()
         await pause(3000)
-        return ((await cpu()) - c) * 1000 / (performance.now() - time)
+        return (((await cpu()) - c) * 1000) / (performance.now() - time)
       }
       await pause(1200)
       const idle = await measure()
@@ -93,7 +93,6 @@ module.exports = async (page) => {
     assert.equal(await presets.count(), 12)
     const names = await presets.locator("b").allTextContents()
     for (const [index, name] of names.entries()) {
-      if (index > 0) await gui.locator("#browse").click()
       await presets.nth(index).click()
       await gui.locator("#name").getByText(name, { exact: true }).waitFor()
       await gui.getByLabel("Preview note 60", { exact: true }).hover()
@@ -104,7 +103,6 @@ module.exports = async (page) => {
       console.log(name, level)
       assert(level > 0.0001, name)
     }
-    await gui.locator("#browse").click()
     await page.mouse.move(55, 455)
     await page.screenshot({ path: "build/starter-studio.png" })
     await gui.locator("#dismiss").click()

@@ -1,10 +1,16 @@
-import bank from "./bank.js"
+import { createLibrary } from "./library.js"
 
 // Hosts may size the iframe to 75% of the requested logical bounds.
 function fit() {
-  const zoom = Math.min(1, innerWidth / 1060, innerHeight / 660)
+  const zoom = document.body.classList.contains("browsing")
+    ? Math.min(innerWidth / 1090, innerHeight / 635)
+    : Math.min(1, innerWidth / 1060, innerHeight / 660)
   if (!zoom) return
-  Object.assign(document.body.style, { zoom, width: innerWidth / zoom + "px", height: innerHeight / zoom + "px" })
+  Object.assign(document.body.style, {
+    zoom,
+    width: innerWidth / zoom + "px",
+    height: innerHeight / zoom + "px",
+  })
 }
 window.addEventListener("resize", fit)
 fit()
@@ -15,8 +21,32 @@ const message = (obj) => parent.postMessage(new TextEncoder().encode(JSON.string
 const prettify = (s) => s.replaceAll("_", " ").replace(/\b\w/g, (a) => a.toUpperCase())
 const range = (n) => Array.from({ length: n }, (_, i) => i)
 const fx = ["chorus", "compressor", "delay", "distortion", "eq", "filter_fx", "flanger", "phaser", "reverb"]
-const colors = ["#b297ff", "#35e6bb", "#ff99e9", "#ff7979", "#fff6e1", "#ffb65d", "#ffd740", "#40c4ff", "#98a1ff"]
-const tempo = ["Freeze", "32/1", "16/1", "8/1", "4/1", "2/1", "1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/64"]
+const colors = [
+  "#b297ff",
+  "#35e6bb",
+  "#ff99e9",
+  "#ff7979",
+  "#fff6e1",
+  "#ffb65d",
+  "#ffd740",
+  "#40c4ff",
+  "#98a1ff",
+]
+const tempo = [
+  "Freeze",
+  "32/1",
+  "16/1",
+  "8/1",
+  "4/1",
+  "2/1",
+  "1/1",
+  "1/2",
+  "1/4",
+  "1/8",
+  "1/16",
+  "1/32",
+  "1/64",
+]
 let patch,
   params = {},
   page = "Voice",
@@ -73,6 +103,7 @@ function knob(key, label) {
   node.setAttribute("aria-valuemin", p.min)
   node.setAttribute("aria-valuemax", p.max)
   const update = () => {
+    node.style.setProperty("--wheel", (p.v - p.min) / (p.max - p.min))
     node.style.setProperty("--fill", (270 * (p.v - p.min)) / (p.max - p.min) + "deg")
     node.setAttribute("aria-valuenow", p.v)
     text.textContent = node.matches(":hover,:focus,.drag") ? labelFor(key, p.v) : label
@@ -184,7 +215,9 @@ function filter(i) {
       "heading",
       toggle(prefix + "on"),
       el("b", "", "Filter " + i),
-      select("Filter " + i + " model", models, params[prefix + "model"].v, (n) => change(prefix + "model", n)),
+      select("Filter " + i + " model", models, params[prefix + "model"].v, (n) =>
+        change(prefix + "model", n),
+      ),
     ),
     group("row", ...knobs(prefix, ["cutoff", "resonance|Res", "blend", "drive", "mix"])),
   )
@@ -273,7 +306,14 @@ function mod() {
       plot(curve),
       group(
         "row",
-        ...knobs("lfo_" + lfo + "_", ["sync", "tempo", "frequency|Rate", "phase", "fade_time|Fade", "stereo"]),
+        ...knobs("lfo_" + lfo + "_", [
+          "sync",
+          "tempo",
+          "frequency|Rate",
+          "phase",
+          "fade_time|Fade",
+          "stereo",
+        ]),
       ),
     ),
     group(
@@ -397,62 +437,55 @@ function advanced() {
   search.oninput()
   return [group("tools", el("b", "", Object.keys(params).length + " parameters"), search), list]
 }
+function macro(index) {
+  const name = patch.macros[index - 1] || "Macro " + index
+  const dial = knob("macro_control_" + index, name)
+  const edit = button(
+    "",
+    () => {
+      const input = el("input", "macro-label")
+      input.value = name
+      input.maxLength = 24
+      input.setAttribute("aria-label", "Macro " + index + " name")
+      edit.after(input)
+      let cancelled = false
+      input.onkeydown = (e) => {
+        if (e.key === "Escape" || e.key === "Enter") {
+          e.preventDefault()
+          e.stopPropagation()
+          cancelled = e.key === "Escape"
+          input.blur()
+        }
+      }
+      input.onblur = () => {
+        const label = input.value.trim()
+        input.remove()
+        if (!cancelled && label !== name) message({ macroLabel: index, label })
+      }
+      input.focus()
+      input.select()
+    },
+    "rename library-only",
+  )
+  edit.title = "Rename macro " + index
+  edit.setAttribute("aria-label", edit.title)
+  return group("macro", dial, edit)
+}
 function render() {
   if (!patch) return
   const y = article.scrollTop
   article.replaceChildren(...{ Voice: voice, Effects: effects, Matrix: matrix, Advanced: advanced }[page]())
   article.scrollTop = y
-  $("aside").replaceChildren(...range(4).map((i) => knob("macro_control_" + (i + 1), patch.macros[i] || "Macro " + (i + 1))))
+  $("aside").replaceChildren(...range(4).map((i) => macro(i + 1)))
   $("#wheels").replaceChildren(knob("pitch_wheel", "Pitch"), knob("mod_wheel", "Mod"))
   $("#volume").value = params.volume.v
   $("#name").textContent = patch.name || "Untitled"
+  library.update(patch)
   $("#browse").title = $("#name").textContent + " · Browse presets"
   mod()
 }
 
-const bankPanel = $("#bank")
-const browse = $("#browse")
-const currentPreset = () => bank.findIndex((item) => item.preset_name === patch?.name)
-function closeBank() {
-  bankPanel.hidden = true
-  browse.setAttribute("aria-expanded", "false")
-}
-function choose(index) {
-  closeBank()
-  if (!patch) return
-  release()
-  message(bank[(index + bank.length) % bank.length])
-}
-const cards = bank.map((item, index) => {
-  const card = button("", () => choose(index), "patch")
-  card.append(el("b", "", item.preset_name), el("span", "", item.comments))
-  return card
-})
-for (const style of new Set(bank.map((item) => item.preset_style))) {
-  const matching = cards.filter((_, i) => bank[i].preset_style === style)
-  $("#choices").append(group("sounds", el("h3", "", style), ...matching))
-}
-browse.onclick = () => {
-  if (!bankPanel.hidden) return closeBank()
-  const index = currentPreset()
-  cards.forEach((card, i) => card.setAttribute("aria-current", String(index === i)))
-  bankPanel.hidden = false
-  browse.setAttribute("aria-expanded", "true")
-  cards[Math.max(0, index)].focus({ preventScroll: true })
-}
-$("#previous").onclick = () => choose(Math.max(0, currentPreset()) - 1)
-$("#next").onclick = () => choose(currentPreset() + 1)
-$("#dismiss").onclick = closeBank
-document.addEventListener("pointerdown", (e) => {
-  if (!bankPanel.contains(e.target) && !browse.contains(e.target)) closeBank()
-})
-document.addEventListener("keydown", (e) => {
-  if (!bankPanel.hidden && e.key === "Escape") {
-    e.stopPropagation()
-    closeBank()
-    browse.focus()
-  }
-})
+const library = createLibrary({ message, warn, release, fit, keyboard })
 for (const tab of document.querySelectorAll("nav button"))
   tab.onclick = () => {
     $("nav .active").classList.remove("active")
@@ -469,55 +502,51 @@ $("#notice").onclick = () => ($("#notice").hidden = true)
 $("#volume").oninput = (e) => {
   if (patch) change("volume", +e.target.value)
 }
-$("#init").onclick = () => message({ init: true })
 $("#refresh").onclick = () => message({ read: true })
 $("#save").onclick = () => message({ export: true })
 $("#load").onclick = () => $("#file").click()
-$("#file").onchange = async (e) => {
-  const file = e.target.files[0]
-  e.target.value = ""
-  if (!file) return
-  if (file.size > 4194304) return warn("The preset exceeds the 4 MiB limit.")
-  try {
-    const doc = JSON.parse((await file.text()).replace(/\0$/, ""))
-    if (!doc?.settings || !doc.synth_version) return warn("Choose a .vital preset.")
-    parent.postMessage(await file.arrayBuffer(), "*")
-  } catch {
-    warn("This file could not be read as a .vital preset.")
-  }
-}
 function release() {
   if (!held) return
   held.classList.remove("held")
   held = null
+  library.audition(false)
   message({ note: -1 })
 }
 window.addEventListener("blur", release)
-for (const i of range(61)) {
-  const black = [1, 3, 6, 8, 10].includes(i % 12)
-  const key = button(i % 12 === 0 ? "C" + (i / 12 + 2) : "", () => {}, black ? "key black" : "key")
-  const index = 7 * Math.floor(i / 12) + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][i % 12]
-  key.style.left = ((index - (black ? 0.32 : 0)) * 100) / 36 + "%"
-  key.style.width = "calc(" + ((black ? 0.64 : 1) * 100) / 36 + "% - 1px)"
-  key.setAttribute("aria-label", "Preview note " + (36 + i))
-  key.onpointerdown = (e) => {
-    release()
-    key.setPointerCapture(e.pointerId)
-    key.classList.add("held")
-    held = key
-    message({ note: 36 + i })
+function keyboard(full) {
+  release()
+  $("#keys").replaceChildren()
+  const whites = full ? 75 : 36
+  for (const i of range(full ? 128 : 61)) {
+    const pitch = full ? i : i + 36
+    const black = [1, 3, 6, 8, 10].includes(i % 12)
+    const key = button(!full && i % 12 === 0 ? "C" + (i / 12 + 2) : "", () => {}, black ? "key black" : "key")
+    const index = 7 * Math.floor(i / 12) + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][i % 12]
+    key.style.left = ((index - (black ? 0.32 : 0)) * 100) / whites + "%"
+    key.style.width = "calc(" + ((black ? 0.64 : 1) * 100) / whites + "% - 1px)"
+    key.setAttribute("aria-label", "Preview note " + pitch)
+    key.onpointerdown = (e) => {
+      release()
+      key.setPointerCapture(e.pointerId)
+      key.classList.add("held")
+      held = key
+      message({ note: pitch })
+      library.audition(true)
+    }
+    key.onlostpointercapture =
+      key.onpointercancel =
+      key.onpointerup =
+        () => {
+          if (held === key) release()
+        }
+    $("#keys").append(key)
   }
-  key.onlostpointercapture =
-    key.onpointercancel =
-    key.onpointerup =
-      () => {
-        if (held === key) release()
-      }
-  $("#keys").append(key)
 }
+keyboard(false)
 window.addEventListener("message", (e) => {
   if (e.source !== parent || !(e.data instanceof ArrayBuffer)) return
   const obj = JSON.parse(new TextDecoder().decode(e.data))
+  if (library.receive(obj)) return
   if (obj.error) return warn("Preset unchanged. " + obj.error)
   $("#notice").hidden = true
   if (obj.settings) {

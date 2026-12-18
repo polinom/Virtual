@@ -28,7 +28,7 @@ def archive(name, root, files):
 licenses = ["LICENSE","NOTICE.md","vendor/clap/LICENSE","vendor/engine/third_party/kissfft/COPYING",
             "vendor/engine/third_party/kissfft/LICENSES/BSD-3-Clause"]
 files = [(name,(bundle/"module.wasm" if name=="module.wasm" else Path("gui",name)).read_bytes())
-         for name in ["module.wasm","index.html","style.css","editor.js"]]
+         for name in ["module.wasm","index.html","style.css","editor.js","library.js","library.css"]]
 files.extend((name,Path(name).read_bytes()) for name in licenses)
 files.append(("licenses/json.txt",Path("vendor/engine/third_party/json/json.h").read_bytes().split(b"*/",1)[0][2:]))
 # Only generated instruments are packaged. Never scan a user preset folder.
@@ -46,7 +46,7 @@ with zipfile.ZipFile(dist/"Virtual-Starter.zip", "w") as z:
         z.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
     guide = ["# Virtual Starter", "",
              "Extract the ZIP and use Import in Virtual to open a .vital file.",
-             "The same sounds are available by clicking the preset name in Virtual 0.1.1.", "",
+             "The same sounds are available by clicking the preset name in Virtual 0.1.2.", "",
              "Tone opens the filter. Shape moves through the wavetable.",
              "Space adds reverb. Tail extends the release.", "",
              "## Listening guide", ""]

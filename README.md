@@ -11,9 +11,18 @@ Virtual is a polyphonic WebCLAP wavetable synthesizer for openDAW. This preview 
 
 For the original **Night Glass** example, import the generated preset, then choose **Import MIDI File...** from the track menu and load the matching MIDI file at 120 BPM. Raise Macro 1 to brighten the pluck.
 
+## Preset browser
+
+Click the preset name at the top of the editor. Select a row to load a sound, then play the keyboard along the bottom. Click **×** or press Escape to return to the synth. The layout and navigation follow the [open-source desktop browser](https://github.com/mtytel/vital/blob/636ca0ef517a4db087a6a08a6a8a5e704e21f836/src/interface/editor_sections/preset_browser.cpp).
+
+- Search by name, author or style. Combine words to narrow the results. Try `pluck` to find Rain Dial and Kiln. Selecting multiple style buttons includes any of those styles. Escape clears an active search first.
+- Click a column heading to sort. The arrows cycle through the filtered results. Click a star to add a favorite without loading it. Favorites are stored in this browser when site storage is available.
+- Choose **Open folder…** for a local bank, or use the menu to import individual files. Virtual reads compatible `.vital` files up to 4 MiB each locally. Reopen the folder each time you reopen the editor. The project saves the loaded patch, including its embedded assets. Check permissions before sharing a project with imported sounds.
+- Use the curved arrows to undo or redo preset changes. The editor keeps up to 12 changes until it closes. Click the download icon to keep a separate copy of your edits. The waveform shows output while you hold an on-screen key.
+
 ## Virtual Starter
 
-Click the preset name at the top of the editor to open the bank. The arrows step through all twelve sounds. Export any unsaved edits before switching. **Tone** opens the filter, **Shape** moves through the main wavetable, **Space** adds reverb and **Tail** extends the release.
+**Tone** opens the filter, **Shape** moves through the main wavetable, **Space** adds reverb and **Tail** extends the release.
 
 | Sound | First in pair | Second in pair | Preview starts |
 | --- | --- | --- | --- |
@@ -61,7 +70,7 @@ node tests/browser.cjs bundle
 
 - The adapter supports stereo output, CLAP notes, tempo, host parameters, global modulation and state. Raw MIDI, MPE, independent note IDs and per-note expression are unfinished. Host tempo takes precedence. Oversampling changes are manual. Some desktop-only controls have no effect here.
 - Presets are 1.x JSON targeting the open-source 1.0.7 format. The loader handles embedded PCM, oscillator tables, LFO curves and modulation routes. It limits the document to 4 MiB, samples to 16–441,000 frames, and tables to 16 groups of 16 components each. Legacy tables before 0.7.7 and unsupported routes are rejected. Unknown fields may survive a round trip without affecting the sound. Keep the originals.
-- The web editor has simplified plots and shape selectors. The oscillator plot shows the first frame. Full graphical wavetable and curve editing, the desktop preset browser and exact visual and sonic parity remain open.
+- The web editor has simplified plots and shape selectors. The oscillator plot shows the first frame. Graphical wavetable and curve editing and exact visual and sonic parity remain open.
 - Each instance starts with 128 MiB of WebAssembly memory that can grow to 512 MiB. Preset and routing changes build a replacement graph. These operations and oversampling changes can interrupt playback. Stop the transport before changing them.
 
 ## Source and license

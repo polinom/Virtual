@@ -1,0 +1,443 @@
+import bank from "./bank.js"
+
+const $ = (selector) => document.querySelector(selector)
+const favoritesKey = "com.polinom.virtual.favorites.1"
+const starter = "Virtual Starter"
+const byText = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
+const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" })
+const text = (value) => (typeof value === "string" ? value : "")
+const fileLimit = 4194304
+
+function element(tag, label, cls) {
+  const node = document.createElement(tag)
+  node.textContent = label
+  if (cls) node.className = cls
+  return node
+}
+
+function action(label, fn, cls) {
+  const node = element("button", label, cls)
+  node.onclick = fn
+  return node
+}
+
+function star() {
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+  const path = document.createElementNS(icon.namespaceURI, "path")
+  icon.setAttribute("viewBox", "0 0 24 24")
+  icon.setAttribute("aria-hidden", "true")
+  path.setAttribute("d", "M12 2 15 8.5 22 9.3 17 14.4 18.2 21.5 12 18 5.8 21.5 7 14.4 2 9.3 9 8.5Z")
+  icon.append(path)
+  return icon
+}
+
+function readFavorites() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(favoritesKey) || "[]"))
+  } catch {
+    return new Set()
+  }
+}
+
+// Only retain the File handle and metadata when indexing a folder. Native
+// presets put metadata before "settings", often followed by megabytes of PCM.
+async function describe(file) {
+  const path = file.webkitRelativePath || file.name
+  const folders = path.split("/").slice(0, -1)
+  const parent = folders.findIndex((s) => s.toLowerCase() === "presets")
+  const folder = folders[parent > 0 ? parent - 1 : folders.length - 1] || "Imported"
+  const head = await file.slice(0, 8192).text()
+  let info
+  try {
+    const settings = head.search(/,\s*"settings"\s*:/)
+    if (settings < 0) throw Error()
+    info = JSON.parse(head.slice(0, settings) + "}")
+    if (info.preset_name == null || info.author == null || info.preset_style == null) throw Error()
+  } catch {
+    info = JSON.parse((await file.text()).replace(/\0$/, ""))
+    if (!info?.settings || !info.synth_version) throw Error()
+  }
+  return {
+    id: "file/" + path,
+    file,
+    folder: "local/" + folder,
+    folderName: folder,
+    name: file.name.replace(/\.vital$/i, ""),
+    title: text(info.preset_name),
+    style: text(info.preset_style),
+    author: text(info.author),
+    date: file.lastModified,
+  }
+}
+
+export function createLibrary({ message, warn, release, fit, keyboard }) {
+  const panel = $("#bank")
+  const browse = $("#browse")
+  const list = $("#choices")
+  const search = $("#search")
+  const menu = $("#library-menu")
+  const styles = new Set()
+  const entries = new Map()
+  const back = [],
+    forward = []
+  let favorites = readFavorites()
+  let selected, patch, pending, scopeTimer
+  let folder = "all",
+    sort = "date",
+    ascending = false,
+    visible = []
+  for (const data of bank) {
+    const id = "starter/" + data.preset_name
+    entries.set(id, {
+      id,
+      folder: "starter",
+      folderName: starter,
+      name: data.preset_name,
+      title: data.preset_name,
+      author: data.author,
+      style: data.preset_style,
+      date: new Date(2026, 11, 18).getTime(),
+      data,
+    })
+  }
+
+  function toggleStar(entry) {
+    if (favorites.has(entry.id)) favorites.delete(entry.id)
+    else favorites.add(entry.id)
+    try {
+      localStorage.setItem(favoritesKey, JSON.stringify([...favorites]))
+    } catch {
+      warn("Favorites will last only until this editor closes. Browser storage is unavailable.")
+    }
+    refresh(false)
+  }
+  window.addEventListener("storage", (e) => {
+    if (e.key === favoritesKey) {
+      favorites = readFavorites()
+      refresh(false)
+    }
+  })
+
+  for (const key of ["star", "name", "style", "author", "date"]) {
+    const heading = action(key === "star" ? "" : key[0].toUpperCase() + key.slice(1), () => {
+      ascending = key === sort ? !ascending : key !== "date"
+      sort = key
+      refresh()
+    })
+    heading.dataset.key = key
+    if (key === "star") {
+      heading.setAttribute("aria-label", "Sort by favorites")
+      heading.append(star())
+    }
+    $("#columns").append(heading)
+  }
+  for (const style of [
+    "Bass",
+    "Lead",
+    "Keys",
+    "Pad",
+    "Percussion",
+    "Sequence",
+    "Experiment",
+    "SFX",
+    "Template",
+  ]) {
+    const button = action(style, () => {
+      if (styles.has(style)) styles.delete(style)
+      else styles.add(style)
+      refresh()
+    })
+    $("#styles").append(button)
+  }
+
+  function folders() {
+    const names = new Map()
+    for (const entry of entries.values()) names.set(entry.folder, entry.folderName)
+    const choices = [
+      ["all", "All"],
+      ["favorites", "Favorites"],
+      ...[...names].sort((a, b) => byText.compare(a[1], b[1])),
+    ]
+    const nodes = choices.map(([id, label]) => {
+      const item = action("", () => {
+        folder = id
+        refresh()
+      })
+      item.dataset.folder = id
+      if (id === "favorites") item.append(star())
+      else item.append(element("span", "", id === "all" ? "spacer" : "folder-icon"))
+      item.append(element("span", label, "folder-name"))
+      item.title = label
+      return item
+    })
+    nodes.push(action("Open folder…", () => $("#directory").click(), "open-folder"))
+    $("#folders").replaceChildren(...nodes)
+  }
+
+  function refresh(resetScroll = true) {
+    for (const btn of $("#folders").children) {
+      if (btn.dataset.folder) btn.setAttribute("aria-pressed", String(btn.dataset.folder === folder))
+    }
+    for (const btn of $("#styles").children)
+      btn.setAttribute("aria-pressed", String(styles.has(btn.textContent)))
+    for (const btn of $("#columns").children) {
+      const active = btn.dataset.key === sort
+      btn.dataset.order = active ? (ascending ? "ascending" : "descending") : ""
+      btn.title = "Sort by " + (btn.textContent || "favorites") + (active ? " · " + btn.dataset.order : "")
+    }
+    const words = search.value.toLowerCase().trim().split(/\s+/)
+    visible = [...entries.values()].filter((item) => {
+      if (folder === "favorites" ? !favorites.has(item.id) : folder !== "all" && folder !== item.folder)
+        return false
+      if (styles.size && !styles.has(item.style)) return false
+      const terms = [item.name, item.title, item.author, item.style].join(" ").toLowerCase()
+      return words.every((word) => terms.includes(word))
+    })
+    visible.sort((a, b) => {
+      const diff =
+        sort === "star"
+          ? Number(favorites.has(b.id)) - Number(favorites.has(a.id))
+          : sort === "date"
+            ? a.date - b.date
+            : byText.compare(a[sort], b[sort])
+      return ascending ? diff : -diff
+    })
+    const scroll = resetScroll ? 0 : list.scrollTop
+    const rows = visible.map((item) => {
+      if (item.row) {
+        item.row.firstChild.setAttribute("aria-pressed", String(favorites.has(item.id)))
+        item.row.lastChild.setAttribute("aria-current", String(selected === item))
+        return item.row
+      }
+      const row = element("div", "", "preset-row")
+      const favorite = action("", () => toggleStar(item), "favorite")
+      favorite.setAttribute("aria-label", "Favorite " + item.name)
+      favorite.setAttribute("aria-pressed", String(favorites.has(item.id)))
+      favorite.append(star())
+      const load = action("", () => choose(item), "patch")
+      load.setAttribute("aria-current", String(selected === item))
+      load.title = item.name + (item.author ? " · " + item.author : "")
+      load.append(
+        element("b", item.name),
+        element("span", item.style),
+        element("span", item.author),
+        element("span", date.format(item.date)),
+      )
+      row.append(favorite, load)
+      item.row = row
+      return row
+    })
+    list.replaceChildren(...rows)
+    list.scrollTop = scroll
+    $("#empty").hidden = visible.length > 0
+    $("#previous").disabled = $("#next").disabled = !visible.length
+  }
+  function clear() {
+    folder = "all"
+    styles.clear()
+    search.value = ""
+    refresh()
+  }
+  $("#reset-filters").onclick = clear
+  search.oninput = () => refresh()
+  folders()
+  refresh()
+
+  // Wait for the engine to validate a patch before changing selection or
+  // recording history. Capture the current edits, not the original bank entry.
+  async function choose(item, direction = 0) {
+    if (!patch || pending) return
+    release()
+    pending = { item, direction }
+    try {
+      if (item.file) {
+        const bytes = await item.file.arrayBuffer()
+        const doc = JSON.parse(new TextDecoder().decode(bytes).replace(/\0$/, ""))
+        if (!doc?.settings || !doc.synth_version) throw Error()
+        pending.bytes = bytes
+      }
+      message({ capture: true })
+    } catch {
+      pending = null
+      warn("Could not read this preset. Try selecting the file again.")
+    }
+  }
+  function step(delta) {
+    if (!visible.length) return
+    const index = visible.indexOf(selected)
+    const from = index < 0 && delta < 0 ? 0 : index
+    choose(visible[(from + delta + visible.length) % visible.length])
+  }
+  $("#previous").onclick = () => step(-1)
+  $("#next").onclick = () => step(1)
+  $("#undo").onclick = () => choose(back.at(-1), -1)
+  $("#redo").onclick = () => choose(forward.at(-1), 1)
+  $("#init").onclick = () => choose({ data: { init: true } })
+  $("#initialize").onclick = () => $("#init").click()
+  $("#download").onclick = () => $("#save").click()
+  $("#sync").onclick = () => $("#refresh").click()
+
+  function update(next) {
+    const switched = pending?.saved
+    if (switched) {
+      const { item, direction, saved } = pending
+      const destination = direction < 0 ? forward : back
+      if (direction < 0) back.pop()
+      else if (direction > 0) forward.pop()
+      else forward.length = 0
+      destination.push({ id: selected?.id, data: saved })
+      if (destination.length > 12) destination.shift()
+      selected = entries.get(item.id)
+      pending = null
+      $("#undo").disabled = !back.length
+      $("#redo").disabled = !forward.length
+    } else if (!patch || patch.name !== next.name) {
+      selected = [...entries.values()].find((e) => e.title === next.name && e.author === next.author)
+    }
+    patch = next
+    $("#name").dataset.init = String(patch.name === "Init")
+    $("#preset-name").textContent = patch.name === "Init" ? "" : patch.name
+    $("#author").textContent = patch.author
+    $("#comments").textContent = patch.comments
+    for (const el of [$("#preset-name"), $("#author")]) el.title = el.textContent
+    list.querySelector('[aria-current="true"]')?.setAttribute("aria-current", "false")
+    const row = list.children[visible.indexOf(selected)]
+    if (row) {
+      row.lastChild.setAttribute("aria-current", "true")
+      if (!panel.hidden) row.scrollIntoView({ block: "nearest" })
+    }
+  }
+
+  function showMenu(open) {
+    menu.hidden = !open
+    $("#options").setAttribute("aria-expanded", String(open))
+  }
+  function show(open) {
+    panel.hidden = !open
+    showMenu(false)
+    document.body.classList.toggle("browsing", open)
+    browse.setAttribute("aria-expanded", String(open))
+    keyboard(open)
+    fit()
+    if (open) {
+      list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" })
+      panel.tabIndex = -1
+      panel.focus({ preventScroll: true })
+    } else browse.focus({ preventScroll: true })
+  }
+  browse.onclick = () => show(panel.hidden)
+  $("#dismiss").onclick = () => show(false)
+  $("#options").onclick = () => showMenu(menu.hidden)
+  $("#add-files").onclick = () => $("#file").click()
+  $("#add-folder").onclick = () => $("#directory").click()
+  document.addEventListener("click", (e) => {
+    if (!$("#options").contains(e.target)) showMenu(false)
+  })
+
+  let indexing = 0
+  $("#file").onchange = $("#directory").onchange = async (e) => {
+    const token = ++indexing
+    const files = Array.from(e.target.files)
+    const single = e.target.id === "file" && files.length === 1
+    e.target.value = ""
+    if (!files.length) return
+    if (!single && panel.hidden) show(true)
+    const valid = files.filter((f) => single || /\.vital$/i.test(f.name))
+    const imported = []
+    for (let i = 0; i < valid.length; i += 8) {
+      if (token !== indexing) return
+      if (!single) search.placeholder = "Reading presets " + i + " / " + valid.length
+      const batch = await Promise.allSettled(
+        valid.slice(i, i + 8).map(async (f) => {
+          if (f.size > fileLimit) throw Error()
+          return describe(f)
+        }),
+      )
+      for (const result of batch) if (result.status === "fulfilled") imported.push(result.value)
+    }
+    if (token !== indexing) return
+    search.placeholder = "Search"
+    if (!imported.length) return warn("Choose readable .vital presets up to 4 MiB each.")
+    for (const item of imported) {
+      entries.set(item.id, item)
+      if (selected?.id === item.id) selected = item
+    }
+    folders()
+    if (single) {
+      clear()
+      choose(imported[0])
+    } else {
+      folder = "all"
+      styles.clear()
+      search.value = ""
+      if (imported.every((v) => v.folder === imported[0].folder)) folder = imported[0].folder
+      refresh()
+      const skipped = valid.length - imported.length
+      if (skipped) warn(skipped + " oversized or unreadable files skipped.")
+    }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (panel.hidden || e.target.matches(".macro-label") || e.ctrlKey || e.metaKey || e.altKey) return
+    if (e.key === "Escape") {
+      if (!menu.hidden) showMenu(false)
+      else if (e.target === search && search.value) {
+        search.value = ""
+        refresh()
+      } else show(false)
+    } else if (
+      e.target.closest(".knob, input[type=range]") ||
+      (e.target === search && ["ArrowLeft", "ArrowRight"].includes(e.key))
+    )
+      return
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") step(-1)
+    else if (e.key === "ArrowDown" || e.key === "ArrowRight") step(1)
+    else if (e.key === "Enter" && e.target === search && visible.length) choose(visible[0])
+    else return
+    e.preventDefault()
+    e.stopPropagation()
+  })
+
+  const canvas = $("#scope")
+  const ctx = canvas.getContext("2d")
+  function draw(trace) {
+    const peak = Math.max(...trace.map(Math.abs))
+    $(".master").style.setProperty("--level", Math.min(100, 100 * Math.sqrt(peak)) + "%")
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    ctx.beginPath()
+    trace.forEach((value, i) =>
+      ctx.lineTo((i * canvas.width) / (trace.length - 1), canvas.height * (0.5 - value * 0.8)),
+    )
+    ctx.lineWidth = 2.5
+    ctx.strokeStyle = "#a781ff"
+    ctx.stroke()
+  }
+  draw([0, 0])
+  function receive(obj) {
+    if (obj.settings) return false
+    if (obj.trace) {
+      if (scopeTimer) draw(obj.trace)
+      return true
+    }
+    if (obj.error) pending = null
+    if (obj.captured) {
+      if (pending) {
+        pending.saved = obj.captured
+        if (pending.bytes) parent.postMessage(pending.bytes, "*")
+        else message(pending.item.data)
+      }
+      return true
+    }
+    return false
+  }
+  // Every incoming WebCLAP message delays openDAW's state save. Only sample
+  // output while the on-screen keyboard is held, never poll an idle project.
+  function audition(held) {
+    clearInterval(scopeTimer)
+    scopeTimer = null
+    if (held && !panel.hidden) {
+      message({ scope: true })
+      scopeTimer = setInterval(() => message({ scope: true }), 65)
+    } else draw([0, 0])
+  }
+  return { update, receive, audition }
+}

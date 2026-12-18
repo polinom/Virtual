@@ -104,6 +104,11 @@ server.listen(0, "127.0.0.1", async () => {
     await inner.locator(".knob").first().waitFor()
     await page.screenshot({ path: "build/editor.png" })
     await inner.locator("#browse").click()
+    await page.mouse.move(6, 200)
+    await page.setViewportSize({ width: 2048, height: 1208 })
+    await page.waitForTimeout(180)
+    await page.screenshot({ path: "build/reference.png" })
+    await page.setViewportSize({ width: 1090, height: 696 })
     assert.equal(await inner.locator(".patch").count(), 12)
     await inner.locator(".patch").filter({ hasText: "Vowel Bloom" }).click()
     await inner.locator("#name").getByText("Vowel Bloom").waitFor()
@@ -111,8 +116,95 @@ server.listen(0, "127.0.0.1", async () => {
     await inner.locator("#name").getByText("Polar Veil").waitFor()
     await inner.getByLabel("Previous preset").click()
     await inner.locator("#name").getByText("Vowel Bloom").waitFor()
-    await inner.locator("#browse").click()
+    const rows = inner.locator(".patch")
+    const search = inner.locator("#search")
+    const folder = (id) => inner.locator('#folders button[data-folder="' + id + '"]')
+    await inner.locator("#undo").click()
+    await inner.locator("#name").getByText("Polar Veil").waitFor()
+    await inner.locator("#redo").click()
+    await inner.locator("#name").getByText("Vowel Bloom").waitFor()
+    assert.equal(await inner.locator("#author").textContent(), "Virtual")
+    assert.match(await inner.locator("#comments").textContent(), /vowel/i)
+    assert.equal(await inner.locator("#keys button").count(), 128)
+    for (const name of ["Rain Dial", "Low Orbit", "Vowel Bloom"])
+      await inner.getByLabel("Favorite " + name, { exact: true }).click()
+    await page.mouse.move(4, 200)
+    await inner.locator("#bank").focus()
     await page.screenshot({ path: "build/bank.png" })
+    await folder("favorites").click()
+    assert.equal(await rows.count(), 3)
+    await page.keyboard.press("ArrowDown")
+    await inner.locator("#name").getByText("Rain Dial").waitFor()
+    await folder("all").click()
+    await inner.locator("#styles").getByText("Pad", { exact: true }).click()
+    assert.equal(await rows.count(), 2)
+    await inner.locator("#styles").getByText("Lead", { exact: true }).click()
+    assert.equal(await rows.count(), 4)
+    await search.fill("vir bloom")
+    assert.equal(await rows.count(), 1)
+    await search.press("Escape")
+    assert.equal(await rows.count(), 4)
+    await search.fill("missing")
+    await inner.locator("#reset-filters").click()
+    await inner.locator("#columns [data-key=name]").click()
+    assert.equal(await rows.first().locator("b").textContent(), "Copper Pipes")
+    await inner.getByLabel("Rename macro 1").click()
+    const edit = inner.getByLabel("Macro 1 name")
+    await edit.fill("Glow")
+    await edit.press("Enter")
+    await inner.locator("aside").getByText("Glow").waitFor()
+    await inner.locator("#options").click()
+    await inner.locator("#add-folder").waitFor()
+    await page.keyboard.press("Escape")
+    const testBank = "build/test-bank"
+    fs.mkdirSync(testBank + "/Presets", { recursive: true })
+    const fixture = JSON.parse(fs.readFileSync("build/test.vital"))
+    for (const id of [10, 2]) {
+      const data = {
+        ...fixture,
+        author: "Tester",
+        comments: "Local file",
+        preset_name: "Demo " + id,
+        preset_style: "Lead",
+      }
+      fs.writeFileSync(testBank + "/Presets/Demo " + id + ".vital", JSON.stringify(data))
+    }
+    fs.writeFileSync(testBank + "/Presets/readme.txt", "ignore")
+    await inner.locator("#directory").setInputFiles(testBank)
+    await folder("local/test-bank").waitFor()
+    assert.equal(await rows.count(), 2)
+    assert.equal(await rows.first().locator("b").textContent(), "Demo 2")
+    await rows.first().click()
+    await inner.locator("#author").getByText("Tester").waitFor()
+    assert.equal(await inner.locator("#comments").textContent(), "Local file")
+    // Exercise a large file list without reading or packaging a private library.
+    await inner.locator("#file").evaluate((input) => {
+      const batch = new DataTransfer()
+      const header = JSON.stringify({
+        author: "Tester",
+        preset_style: "Pad",
+        preset_name: "Synthetic",
+        settings: {},
+        synth_version: "1.0.7",
+      })
+      for (let i = 1; i <= 2306; i++) batch.items.add(new File([header], "Test " + i + ".vital"))
+      input.files = batch.files
+      input.dispatchEvent(new Event("change"))
+    })
+    await folder("local/Imported").waitFor({ timeout: 30000 })
+    assert.equal(await rows.count(), 2306)
+    await rows.last().scrollIntoViewIfNeeded()
+    assert.equal(await rows.last().locator("b").textContent(), "Test 2306")
+    await search.fill("2306 tester")
+    assert.equal(await rows.count(), 1)
+    await page.reload()
+    await inner.locator(".knob").first().waitFor()
+    await inner.locator("#browse").click()
+    await folder("favorites").click()
+    assert.equal(await rows.count(), 3)
+    await folder("all").click()
+    assert.equal(await rows.count(), 12)
+    console.log("PASS: preset history, filters, stars, macro labels and local banks")
     await page.keyboard.press("Escape")
     await inner.locator("#bank").waitFor({ state: "hidden" })
     await inner.locator("#init").click()
@@ -133,7 +225,7 @@ server.listen(0, "127.0.0.1", async () => {
     await inner.getByText("Apply", { exact: true }).click()
     await inner.getByText("Clear", { exact: true }).waitFor()
     await inner.getByText("Advanced", { exact: true }).click()
-    await inner.locator("input[type=search]").fill("osc_1_pan")
+    await inner.locator("article input[type=search]").fill("osc_1_pan")
     await inner.locator("input[type=number]").fill("0.25")
     await inner.locator("input[type=number]").press("Tab")
     await inner.getByText("Voice", { exact: true }).first().click()
@@ -154,6 +246,15 @@ server.listen(0, "127.0.0.1", async () => {
         .locator("body")
         .evaluate((el) => el.getBoundingClientRect().bottom <= el.ownerDocument.defaultView.innerHeight + 1),
     )
+    await inner.locator("#browse").click()
+    assert(
+      await inner
+        .locator("#bank")
+        .evaluate(
+          (el) => el.getBoundingClientRect().right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1,
+        ),
+    )
+    await inner.locator("#dismiss").click()
     console.log("PASS: editor controls, audition, matrix, export and import")
   } finally {
     await browser.close()

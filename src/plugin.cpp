@@ -11,7 +11,7 @@ const char* const features[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEAT
                                CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 const clap_plugin_descriptor_t descriptor{
   CLAP_VERSION, "com.polinom.virtual", "Virtual", "polinom", "https://github.com/polinom/Virtual",
-  "", "", "0.1.1", "Spectral wavetable instrument", features
+  "", "", "0.1.2", "Spectral wavetable instrument", features
 };
 
 struct Instrument {
@@ -22,6 +22,10 @@ struct Instrument {
   double seconds = 0;
   uint32_t width = 1090, height = 696;
   int preview = -1;
+  // Capture output only while the browser requests it. The short timeout
+  // stops the copy even if the host removes the iframe without notification.
+  std::array<float,128> trace{};
+  int scopeFrames = 0;
   std::vector<clap_event_param_value_t> edits;
 
   template<class T> const T* extension(const char* name) const {
@@ -136,6 +140,12 @@ struct Instrument {
       event(h);
     }
     if (frame < block->frames_count) render(out, frame, block->frames_count);
+    if (scopeFrames > 0) {
+      const auto n = std::min<size_t>(trace.size(), block->frames_count);
+      std::copy_n(out[0] + block->frames_count - n, n, trace.begin());
+      std::fill(trace.begin() + n, trace.end(), 0.f);
+      scopeFrames -= int(block->frames_count);
+    }
     return CLAP_PROCESS_CONTINUE;
   }
 
@@ -174,7 +184,12 @@ struct Instrument {
       macros.push_back(it != patch->document.end() && it->is_string() ? *it : json(""));
     }
     const auto& settings = patch->document.at("settings");
-    send({{"name",patch->document.at("preset_name")}, {"params",std::move(list)},
+    auto field = [&](const char* key) {
+      auto it = patch->document.find(key);
+      return it != patch->document.end() && it->is_string() ? *it : json("");
+    };
+    send({{"author",field("author")}, {"comments",field("comments")}, {"style",field("preset_style")},
+          {"name",patch->document.at("preset_name")}, {"params",std::move(list)},
           {"tables",std::move(tables)}, {"lines",std::move(lines)}, {"macros",std::move(macros)},
           {"sources",sources}, {"targets",targets}, {"routes",settings.at("modulations")},
           {"sample",settings.at("sample").value("name",std::string("Sample"))}});
@@ -245,6 +260,19 @@ struct Instrument {
       } else if (msg.count("init")) {
         replace(nullptr);
         snapshot();
+      } else if (msg.count("macroLabel")) {
+        int i = msg.at("macroLabel");
+        const std::string label = msg.at("label");
+        if (i < 1 || i > vital::kNumMacros || label.size() > 128) return false;
+        patch->document["macro" + std::to_string(i)] = label;
+        snapshot();
+      } else if (msg.count("scope")) {
+        if (scopeFrames <= 0) trace.fill(0.f);
+        scopeFrames = rate / 4;
+        send({{"trace", trace}});
+      } else if (msg.count("capture")) {
+        patch->save();
+        send({{"captured", patch->document}});
       } else if (msg.count("export")) {
         auto text = patch->save();
         if (auto* view = extension<clap_host_webview_t>(CLAP_EXT_WEBVIEW))

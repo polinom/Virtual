@@ -9,6 +9,7 @@
     />
     <title>Virtual</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="library.css" />
   </head>
   <body>
     <header>
@@ -18,6 +19,12 @@
           <path d="M13 2h10l-5 11Z" /></svg
         >Virtual</strong
       >
+      <button id="dismiss" class="library-only" title="Close preset browser (Esc)" aria-label="Close presets">
+        <svg viewBox="0 0 24 24">
+          <path d="M4 7L7 4L12 9L17 4L20 7L15 12L20 17L17 20L12 15L7 20L4 17L9 12Z" />
+        </svg>
+        Preset browser
+      </button>
       <nav>
         <button class="active">Voice</button><button>Effects</button><button>Matrix</button
         ><button>Advanced</button>
@@ -29,21 +36,78 @@
         </button>
         <button id="next" aria-label="Next preset">›</button>
       </div>
+      <div class="library-only" id="actions">
+        <button id="undo" title="Undo preset change" aria-label="Undo preset change" disabled>
+          <svg viewBox="0 0 24 24"><path d="M10 4 2 12l8 8v-5c6-1 10 1 12 5 0-8-4-11-12-11z" /></svg>
+        </button>
+        <button id="redo" title="Redo preset change" aria-label="Redo preset change" disabled>
+          <svg viewBox="0 0 24 24"><path d="M14 4 22 12l-8 8v-5c-6-1-10 1-12 5 0-8 4-11 12-11z" /></svg>
+        </button>
+        <button id="download" title="Export current preset" aria-label="Export current preset">
+          <svg viewBox="0 0 24 24">
+            <path d="M10 3h4v6h4l-6 6-6-6h4zm-6 9 4 3H5v2l7 2 7-2v-2h-3l4-3 2 1v6l-10 3-10-3v-6z" />
+          </svg>
+        </button>
+        <button
+          id="options"
+          title="Preset menu"
+          aria-label="Preset menu"
+          aria-controls="library-menu"
+          aria-expanded="false"
+        >
+          <svg viewBox="0 0 24 24"><path d="M3 5h18v4H3zm0 5h18v4H3zm0 5h18v4H3z" /></svg>
+        </button>
+        <div id="library-menu" hidden>
+          <button id="add-files">Import presets…</button>
+          <button id="add-folder">Open preset folder…</button>
+          <button id="initialize">Init preset</button>
+          <button id="sync">Refresh from host</button>
+        </div>
+      </div>
       <button id="init" title="Reset to the initial patch">Init</button>
       <button id="load">Import</button><button id="save">Export</button>
       <button id="refresh" title="Read the current host parameters" aria-label="Refresh">↻</button>
-      <input hidden id="file" type="file" accept=".vital,application/json" />
-      <label class="master">Volume<input type="range" id="volume" min="0" max="7399.44" step="any" /></label>
+      <input hidden id="file" type="file" multiple accept=".vital,application/json" />
+      <input hidden id="directory" type="file" multiple webkitdirectory />
+      <label class="master"
+        ><span>Volume</span
+        ><input aria-label="Volume" title="Volume" type="range" id="volume" min="0" max="7399.44" step="any"
+      /></label>
+      <canvas
+        width="320"
+        height="64"
+        class="library-only"
+        id="scope"
+        aria-label="Audio output waveform"
+      ></canvas>
     </header>
     <div id="notice" role="alert" hidden></div>
-    <section id="bank" aria-label="Virtual Starter" hidden>
-      <div class="bank-title">
-        <b>Virtual Starter</b>
-        <span>12 presets</span>
-        <button id="dismiss" aria-label="Close presets">×</button>
-      </div>
-      <div id="choices"></div>
-      <div class="bank-help">Choosing a sound replaces the current patch. Export edits first to keep them.</div>
+    <section id="bank" aria-label="Preset browser" hidden>
+      <section id="info" aria-label="Preset information">
+        <div id="preset-name" data-placeholder="Preset name"></div>
+        <div id="author" data-placeholder="Author"></div>
+        <div id="comments"></div>
+      </section>
+      <section id="filters" aria-label="Filters">
+        <input
+          id="search"
+          type="search"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Search"
+          aria-label="Search presets"
+        />
+        <div id="styles" aria-label="Styles"></div>
+        <div id="folders" aria-label="Banks"></div>
+      </section>
+      <section id="catalog" aria-label="Preset list">
+        <div id="columns"></div>
+        <div id="choices"></div>
+        <div id="empty" hidden>
+          <span>No matching presets</span>
+          <button id="reset-filters">Clear filters</button>
+        </div>
+      </section>
     </section>
     <main>
       <aside></aside>

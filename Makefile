@@ -21,7 +21,7 @@ build/synthesis.o:
 .PHONY: all test package
 all: package
 package: $(MODULE)
-	cp gui/index.html gui/editor.js gui/style.css build/Virtual.wclap/
+	cp gui/index.html gui/editor.js gui/library.js gui/style.css gui/library.css build/Virtual.wclap/
 	python3 package.py
 
 OPENDAW ?= ..
