@@ -1,0 +1,267 @@
+// GPL-3.0. The parameter, preset and modulation mapping follows the upstream
+// SynthBase and LoadSave algorithms (Matt Tytel, 2013-2019).
+#include "patch.h"
+
+namespace virtual_synth {
+namespace {
+void require(bool ok, const char* message) {
+  if (!ok) throw std::invalid_argument(message);
+}
+
+// Stable across additions and reordering of upstream controls.
+uint32_t parameterId(const std::string& name) {
+  uint32_t hash = 2166136261u;
+  for (unsigned char c : name) hash = (hash ^ c) * 16777619u;
+  return hash;
+}
+
+int integer(const json& value, int low, int high) {
+  double v = value.get<double>();
+  require(v >= low && v <= high && v == std::floor(v), "invalid count or index");
+  return int(v);
+}
+
+void checkLine(const json& line) {
+  int n = integer(line.at("num_points"), 2, LineGenerator::kMaxPoints);
+  const auto& points = line.at("points");
+  const auto& powers = line.at("powers");
+  require(points.is_array() && points.size() == 2*n && powers.is_array() && powers.size() == n, "invalid curve");
+  float last = 0;
+  for (int i = 0; i < n; ++i) {
+    float x = points[2*i], y = points[2*i+1], power = powers[i];
+    require(x >= last && x <= 1 && y >= 0 && y <= 1 && std::abs(power) <= 100, "invalid curve point");
+    last = x;
+  }
+}
+
+void checkBlob(const json& value, size_t bytes, bool floating = false) {
+  MemoryOutputStream decoded;
+  Base64::convertFromBase64(decoded, value.get<std::string>());
+  require(decoded.getDataSize() == bytes, "wrong decoded length");
+  if (floating) {
+    for (size_t i = 0; i < bytes; i += sizeof(float)) {
+      float f;
+      std::memcpy(&f, decoded.bytes.data() + i, sizeof(f));
+      require(std::abs(f) <= 128, "invalid wave data");
+    }
+  }
+}
+
+void bounded(const json& v, double min, double max) {
+  const double n = v.get<double>();
+  require(n >= min && n <= max, "wavetable value out of bounds");
+}
+
+void checkModifier(const std::string& type, const json& part, const json& frame) {
+  if (type == "Phase Shift") {
+    integer(part.at("style"), 0, 4);
+    bounded(frame.at("phase"), -128, 128);
+    bounded(frame.at("mix"), 0, 1);
+  } else if (type == "Wave Window") {
+    integer(part.at("window_shape"), 0, 4);
+    bounded(frame.at("left_position"), 0, 1);
+    bounded(frame.at("right_position"), 0, 1);
+  } else if (type == "Frequency Filter") {
+    integer(part.at("style"), 0, 3);
+    require(part.at("normalize").is_boolean(), "invalid normalization");
+    bounded(frame.at("cutoff"), -16, 16);
+    bounded(frame.at("shape"), -1, 1);
+  } else if (type == "Slew Limiter") {
+    bounded(frame.at("up_run_rise"), 0, 128);
+    bounded(frame.at("down_run_rise"), 0, 128);
+  } else if (type == "Wave Folder") {
+    bounded(frame.at("fold_boost"), -128, 128);
+  } else if (type == "Wave Warp") {
+    require(part.at("horizontal_asymmetric").is_boolean() && part.at("vertical_asymmetric").is_boolean(),
+            "invalid warp mode");
+    bounded(frame.at("horizontal_power"), -32, 32);
+    bounded(frame.at("vertical_power"), -32, 32);
+  } else throw std::invalid_argument("unsupported wavetable component");
+}
+
+void checkFile(const json& part) {
+  MemoryOutputStream decoded;
+  Base64::convertFromBase64(decoded, part.at("audio_file").get<std::string>());
+  const size_t n = decoded.getDataSize();
+  require(n >= 8 && n % 2 == 0 && n <= 2 * FileSource::kMaxFileSourceSamples, "invalid audio source");
+  bounded(part.at("window_size"), 1, FileSource::kMaxFileSourceSamples);
+  require(part.at("normalize_gain").is_boolean(), "invalid gain");
+  if (part.count("audio_sample_rate")) integer(part.at("audio_sample_rate"), 1000, 384000);
+  if (part.count("fade_style")) integer(part.at("fade_style"), 0, FileSource::kNumFadeStyles - 1);
+  if (part.count("phase_style")) integer(part.at("phase_style"), 0, FileSource::kNumPhaseStyles - 1);
+}
+
+// The desktop readers assume trusted counts and memcpy decoded samples.
+// Check array bounds and component types before calling those readers.
+void checkWave(const json& wave) {
+  require(LoadSave::compareVersionStrings(wave.at("version"), "0.7.7") >= 0, "legacy wavetable");
+  require(!wave.count("points"), "expected a wavetable, got a line");
+  const auto& groups = wave.at("groups");
+  require(groups.is_array() && !groups.empty() && groups.size() <= 16, "invalid wavetable groups");
+  for (const auto& group : groups) {
+    const auto& parts = group.at("components");
+    require(parts.is_array() && !parts.empty() && parts.size() <= 16, "invalid components");
+    for (const auto& part : parts) {
+      std::string type = part.at("type");
+      if (type == "Audio File Source") checkFile(part);
+      const auto& frames = part.at("keyframes");
+      require(frames.is_array() && !frames.empty(), "missing keyframes");
+      if (part.count("interpolation_style")) integer(part.at("interpolation_style"), 0, 2);
+      int last = -1;
+      for (const auto& frame : frames) {
+        last = integer(frame.at("position"), last + 1, vital::kNumOscillatorWaveFrames - 1);
+        if (type == "Wave Source" || type == "Shepard Tone Source") {
+          integer(part.at("interpolation"), 0, 1);
+          checkBlob(frame.at("wave_data"), sizeof(float) * vital::WaveFrame::kWaveformSize, true);
+        } else if (type == "Audio File Source") {
+          bounded(frame.at("window_size"), 1, FileSource::kMaxFileSourceSamples);
+          bounded(frame.at("start_position"), 0, FileSource::kMaxFileSourceSamples);
+          bounded(frame.at("window_fade"), 0, 1);
+        } else if (type == "Line Source") {
+          checkLine(frame.at("line"));
+          require(part.at("num_points") == frame.at("line").at("num_points"), "inconsistent line");
+          if (frame.count("pull_power")) bounded(frame.at("pull_power"), -32, 32);
+        } else checkModifier(type, part, frame);
+      }
+    }
+  }
+}
+}
+
+json parse(const char* bytes, size_t size) {
+  require(size && size <= maxPatchBytes, "file too large or empty");
+  // Native CLAP state sometimes includes the string terminator.
+  if (!bytes[size - 1]) --size;
+  json data = json::parse(bytes, bytes + size, [](int depth, json::parse_event_t, json&) {
+    require(depth < 40, "too deeply nested");
+    return true;
+  });
+  require(data.is_object(), "expected an object");
+  return data;
+}
+
+Patch::Patch(json data) : document(std::move(data)) {
+  if (document.is_null()) {
+    document = {{"synth_version", ProjectInfo::versionString}, {"preset_name", "Init"},
+                {"author", ""}, {"comments", ""}, {"preset_style", ""}, {"settings", json::object()}};
+    for (int i = 1; i <= vital::kNumMacros; ++i)
+      document["macro" + std::to_string(i)] = "Macro " + std::to_string(i);
+  }
+  const std::string version = document.at("synth_version");
+  require(version.rfind("1.", 0) == 0, "only 1.x presets are supported");
+  auto& s = document.at("settings");
+  require(s.is_object(), "invalid settings");
+  if (s.count("sample") && s.at("sample").count("name"))
+    require(s.at("sample").at("name").is_string(), "invalid sample name");
+  if (document.count("preset_name")) require(document["preset_name"].is_string(), "invalid name");
+  else document["preset_name"] = "Untitled";
+
+  for (const auto& item : engine.getControls()) {
+    const auto& key = item.first;
+    const auto& info = vital::Parameters::getDetails(key);
+    const uint32_t id = parameterId(key);
+    require(id != UINT32_MAX && ids.emplace(id, parameters.size()).second, "parameter ID collision");
+    parameters.push_back({info, item.second, id, info.default_value});
+    const double value = s.count(key) ? s.at(key).get<double>() : info.default_value;
+    require(std::isfinite(value), "invalid parameter");
+    set(parameters.back(), value);
+  }
+  auto array = [&](const char* key, size_t max) -> const json& {
+    if (!s.count(key)) s[key] = json::array();
+    require(s[key].is_array() && s[key].size() <= max, "invalid array");
+    return s[key];
+  };
+  const auto& tables = array("wavetables", waves.size());
+  for (size_t i = 0; i < waves.size(); ++i) {
+    auto& w = waves[i];
+    w = std::make_unique<WavetableCreator>(engine.getWavetable(i));
+    if (i < tables.size()) {
+      checkWave(tables[i]);
+      w->jsonToState(tables[i]);
+      w->render();
+    } else w->init();
+  }
+  const auto& lfos = array("lfos", vital::kNumLfos);
+  for (int i = 0; i < vital::kNumLfos; ++i) {
+    if (i < lfos.size()) {
+      checkLine(lfos[i]);
+      engine.getLfoSource(i)->jsonToState(lfos[i]);
+    } else engine.getLfoSource(i)->initTriangle();
+  }
+  auto* sample = engine.getSample();
+  if (s.count("sample")) {
+    const auto& a = s.at("sample");
+    int n = integer(a.at("length"), 16, 441000);
+    integer(a.at("sample_rate"), 1000, 384000);
+    checkBlob(a.at("samples"), n * sizeof(int16_t));
+    if (a.count("samples_stereo")) checkBlob(a.at("samples_stereo"), n * sizeof(int16_t));
+    sample->jsonToState(a);
+  } else {
+    sample->init();
+    s["sample"] = sample->stateToJson();
+  }
+  const auto& routes = array("modulations", vital::kMaxModulationConnections);
+  for (int i = 0; i < routes.size(); ++i) connect(i, routes[i]);
+  engine.updateAllModulationSwitches();
+}
+
+void Patch::connect(int index, const json& route) {
+  const std::string source = route.at("source"), dest = route.at("destination");
+  if (source.empty() && dest.empty()) return;
+  auto* slot = engine.getModulationBank().atIndex(index);
+  vital::modulation_change change{};
+  change.source = engine.getModulationSource(source);
+  change.mono_destination = engine.getMonoModulationDestination(dest);
+  change.mono_modulation_switch = engine.getMonoModulationSwitch(dest);
+  change.poly_destination = engine.getPolyModulationDestination(dest);
+  change.poly_modulation_switch = engine.getPolyModulationSwitch(dest);
+  change.modulation_processor = slot->modulation_processor.get();
+  require(change.source && change.mono_destination && change.mono_modulation_switch &&
+          vital::Parameters::isParameter(dest) &&
+          (!change.poly_destination || change.poly_destination->router() != change.modulation_processor),
+          "unsupported modulation route");
+  change.destination_scale = vital::Parameters::getParameterRange(dest);
+  slot->source_name = source;
+  slot->destination_name = dest;
+  if (route.count("line_mapping")) {
+    checkLine(route.at("line_mapping"));
+    change.modulation_processor->lineMapGenerator()->jsonToState(route.at("line_mapping"));
+  }
+  engine.connectModulation(change);
+}
+
+void Patch::prepare(int rate) {
+  engine.setSampleRate(rate);
+  engine.checkOversampling();
+}
+
+Parameter* Patch::find(uint32_t id) {
+  auto it = ids.find(id);
+  return it == ids.end() ? nullptr : &parameters[it->second];
+}
+
+void Patch::set(Parameter& p, double value, bool modulation) {
+  if (!std::isfinite(value)) return;
+  if (modulation) p.modulation = std::clamp(value, -1e9, 1e9);
+  else p.base = p.limit(value);
+  const float v = p.limit(p.base + p.modulation);
+  p.control->set(v);
+  if (p.info.name == "bypass") bypass = v != 0;
+  if (p.info.name == "mod_wheel") engine.setModWheelAllChannels(v);
+  if (p.info.name == "pitch_wheel") engine.setZonedPitchWheel(v, 0, 15);
+}
+
+std::string Patch::save() {
+  auto& s = document.at("settings");
+  for (auto& p : parameters) s[p.info.name] = p.base;
+  // Keep the original PCM and wave bytes. Requantising on each save loses detail.
+  auto& tables = s["wavetables"];
+  while (tables.size() < waves.size()) tables.push_back(waves[tables.size()]->stateToJson());
+  auto& lfos = s["lfos"];
+  while (lfos.size() < vital::kNumLfos) lfos.push_back(engine.getLfoSource(lfos.size())->stateToJson());
+  auto& routes = s["modulations"];
+  while (routes.size() < vital::kMaxModulationConnections)
+    routes.push_back({{"source",""}, {"destination",""}});
+  return document.dump();
+}
+}

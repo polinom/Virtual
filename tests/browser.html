@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Virtual · openDAW bridge test</title>
+<style>
+  * {
+    margin: 0;
+    border: 0;
+  }
+  iframe {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+  }
+</style>
+<script type="module">
+  import { load } from "./host.mjs"
+  const files = await Promise.all(
+    ["module.wasm", "index.html", "editor.js", "style.css"].map(async (path) => ({
+      path,
+      bytes: new Uint8Array(await (await fetch("../build/Virtual.wclap/" + path)).arrayBuffer()),
+    })),
+  )
+  let port
+  const h = (window.host = await load(files, 48000, undefined, (bytes) =>
+    port.postMessage({ type: "wclap-message", bytes }),
+  ))
+  const gui = h.open()
+  const frame = document.createElement("iframe")
+  window.addEventListener("message", (e) => {
+    if (e.source !== frame.contentWindow || e.data?.type !== "wclap-frame-ready") return
+    port = e.ports[0]
+    port.onmessage = ({ data }) => {
+      if (data.type === "wclap-message") {
+        h.receive(data.bytes)
+        h.process()
+      }
+      if (data.type === "wclap-error") console.error(data.message)
+    }
+    port.postMessage({ type: "wclap-open", uuid: h.uuid, page: gui.uri.slice(1), files })
+  })
+  frame.src = "/wclap-frame.html"
+  document.body.append(frame)
+</script>
+<body></body>

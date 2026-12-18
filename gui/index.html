@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    />
+    <title>Virtual</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <strong
+        ><svg viewBox="0 0 36 26" aria-hidden="true">
+          <path d="M1 2h7l10 20 9-20h7L21 26h-6Z" />
+          <path d="M13 2h10l-5 11Z" /></svg
+        >Virtual</strong
+      >
+      <nav>
+        <button class="active">Voice</button><button>Effects</button><button>Matrix</button
+        ><button>Advanced</button>
+      </nav>
+      <span id="name">Opening…</span>
+      <button id="init" title="Reset to the initial patch">Init</button>
+      <button id="load">Import</button><button id="save">Export</button>
+      <button id="refresh" title="Read the current host parameters" aria-label="Refresh">↻</button>
+      <input hidden id="file" type="file" accept=".vital,application/json" />
+      <label class="master">Volume<input type="range" id="volume" min="0" max="7399.44" step="any" /></label>
+    </header>
+    <div id="notice" role="alert" hidden></div>
+    <main>
+      <aside></aside>
+      <article></article>
+      <section id="mod"></section>
+    </main>
+    <footer>
+      <div id="wheels"></div>
+      <div id="keys"></div>
+    </footer>
+    <script type="module" src="editor.js"></script>
+  </body>
+</html>

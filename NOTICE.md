@@ -1,0 +1,8 @@
+# Virtual 0.1.0 preview
+
+Virtual is a modified, independent GPLv3 WebCLAP instrument. No affiliation or endorsement is implied. The license and third-party notices accompany the module. Distribute the corresponding source archive with the module.
+
+* Synthesis, parameters, wavetables, KISS FFT and JSON come from [mtytel/vital at 636ca0e](https://github.com/mtytel/vital/tree/636ca0ef517a4db087a6a08a6a8a5e704e21f836). Copyright 2013–2019 Matt Tytel. The selected files in `vendor/engine` are unmodified. See the upstream README and license there for the original notices and distribution restrictions.
+* KISS FFT is copyright 2003–2010 Mark Borgerding, BSD-3-Clause. JSON for Modern C++ 3.1.2 is copyright 2013–2018 Niels Lohmann, MIT.
+* [CLAP headers at a47f6ba](https://github.com/free-audio/clap/tree/a47f6badb49d948fd009998f28309cdab78979c9) are provided under the MIT license in `vendor/clap/LICENSE`.
+* The new platform adapter, preset mapping, host integration, editor, tests and build scripts were added on 18 December 2026. See `LICENSE` for the GNU GPL version 3. The build omits the desktop application, accounts, web services and factory library.

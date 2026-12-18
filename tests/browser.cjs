@@ -1,0 +1,148 @@
+const assert = require("node:assert/strict")
+const http = require("node:http"),
+  fs = require("node:fs"),
+  path = require("node:path")
+const studio = path.resolve(process.env.OPENDAW ?? "..", "packages/app/studio")
+const mime = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".css": "text/css",
+  ".wasm": "application/wasm",
+  ".svg": "image/svg+xml",
+  ".json": "application/json",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+}
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, "http://localhost")
+  let rel
+  try {
+    rel = decodeURIComponent(url.pathname).slice(1)
+  } catch {
+    return res.writeHead(400).end()
+  }
+  if (rel.includes("..")) return res.writeHead(400).end()
+  const base = ["wclap-frame.html", "wclap-sw.js"].includes(rel)
+    ? studio + "/public"
+    : rel.match(/^(tests\/(browser\.html|host\.mjs)|build\/(bridge.mjs|Virtual.wclap\/[\w.]+))$/)
+      ? process.cwd()
+      : studio + "/dist"
+  if (!rel || !path.extname(rel)) rel = "index.html"
+  const file = path.join(base, rel)
+  res.setHeader("Cross-Origin-Embedder-Policy", "require-corp")
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin")
+  res.setHeader("Cache-Control", "no-store")
+  res.setHeader("Content-Type", mime[path.extname(file)] || "application/octet-stream")
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return res.writeHead(404).end()
+  fs.createReadStream(file).pipe(res)
+})
+const { chromium } = require("playwright")
+server.listen(0, "127.0.0.1", async () => {
+  const browser = await chromium.launch({
+    channel: "chrome",
+    headless: true,
+    args: ["--mute-audio", "--disable-background-networking"],
+  })
+  try {
+    const url = "http://127.0.0.1:" + server.address().port
+    const page = await browser.newPage({ viewport: { width: 1090, height: 696 } })
+    await page.route("**/*", (r) =>
+      r
+        .request()
+        .url()
+        .startsWith(url + "/") || r.request().url().startsWith("blob:")
+        ? r.continue()
+        : r.abort(),
+    )
+    await page.route("https://assets.opendaw.studio/{samples,soundfonts,wclaps}/index.json*", (r) =>
+      r.fulfill({
+        status: 200,
+        headers: { "Access-Control-Allow-Origin": "*", "Cross-Origin-Resource-Policy": "cross-origin" },
+        json: { version: 1, folders: [] },
+      }),
+    )
+    page.on("pageerror", (e) => {
+      console.error(e)
+      process.exitCode = 1
+    })
+    page.on("console", (m) => {
+      if (
+        !m.text().includes("net::ERR_FAILED") &&
+        (["warning", "error"].includes(m.type()) ||
+          /wclap|wasm|loading project|exception|closed|fatal/i.test(m.text()))
+      )
+        console.log(m.text().slice(0, 240))
+    })
+    page.setDefaultTimeout(6000)
+    if (["studio", "bundle"].includes(process.argv[2])) {
+      await page.setViewportSize({ width: 1480, height: 930 })
+      await page.addInitScript(() => {
+        delete window.showOpenFilePicker
+        delete window.showSaveFilePicker
+        const connect = AudioNode.prototype.connect
+        window.taps = []
+        AudioNode.prototype.connect = function (to, ...rest) {
+          if (to === this.context.destination && this.context instanceof AudioContext) {
+            const meter = this.context.createAnalyser()
+            meter.fftSize = 4096
+            window.taps.push(meter)
+            connect.call(this, meter)
+          }
+          return connect.call(this, to, ...rest)
+        }
+      })
+      await page.goto(url + "/create")
+      await page.waitForTimeout(1100)
+      await require("./studio.cjs")(page)
+      return
+    }
+    await page.goto(url + "/tests/browser.html")
+    const inner = page.frameLocator("iframe").frameLocator("iframe")
+    await inner.locator("#keys button").first().waitFor()
+    await inner.locator(".knob").first().waitFor()
+    await page.screenshot({ path: "build/editor.png" })
+    const note = inner.getByLabel("Preview note 69", { exact: true })
+    await note.hover()
+    await page.mouse.down()
+    await page.waitForTimeout(80)
+    assert((await page.evaluate(() => Math.max(...host.render(2048)))) > 0.01)
+    await page.mouse.up()
+    await inner.getByLabel("Oscillator 1 waveform").selectOption({ label: "Sine" })
+    await page.waitForTimeout(180)
+    await inner.getByText("Effects", { exact: true }).click()
+    await page.screenshot({ path: "build/fx.png" })
+    await inner.getByText("Matrix", { exact: true }).click()
+    await inner.getByLabel("Source 1", { exact: true }).selectOption({ label: "Lfo 1" })
+    await inner.getByLabel("Destination 1", { exact: true }).selectOption({ label: "Oscillator 1 Pan" })
+    await inner.getByText("Apply", { exact: true }).click()
+    await inner.getByText("Clear", { exact: true }).waitFor()
+    await inner.getByText("Advanced", { exact: true }).click()
+    await inner.locator("input[type=search]").fill("osc_1_pan")
+    await inner.locator("input[type=number]").fill("0.25")
+    await inner.locator("input[type=number]").press("Tab")
+    await inner.getByText("Voice", { exact: true }).first().click()
+    const download = page.waitForEvent("download")
+    await inner.getByText("Export", { exact: true }).click()
+    await (await download).saveAs("build/from_gui.vital")
+    const saved = JSON.parse(fs.readFileSync("build/from_gui.vital"))
+    assert.equal(saved.settings.osc_1_pan, 0.25)
+    assert.equal(saved.settings.modulations[0].source, "lfo_1")
+    assert.equal(saved.settings.wavetables[0].name, "Sine")
+    await inner.locator("#file").setInputFiles("build/test.vital")
+    await inner.locator("#name").getByText("Glass test").waitFor()
+    console.log("Import", await inner.locator("#name").innerText())
+    await page.setViewportSize({ width: 840, height: 570 })
+    await page.screenshot({ path: "build/narrow.png" })
+    assert(
+      await inner
+        .locator("body")
+        .evaluate((el) => el.getBoundingClientRect().bottom <= el.ownerDocument.defaultView.innerHeight + 1),
+    )
+    console.log("PASS: editor controls, audition, matrix, export and import")
+  } finally {
+    await browser.close()
+    server.close()
+  }
+})
