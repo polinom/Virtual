@@ -1,4 +1,4 @@
-# Virtual 0.1.2 preview
+# Virtual 0.2.0 preview
 
 Virtual is a modified, independent GPLv3 WebCLAP instrument. No affiliation or endorsement is implied. The license and third-party notices accompany the module. Distribute the corresponding source archive with the module.
 
@@ -10,3 +10,5 @@ Virtual is a modified, independent GPLv3 WebCLAP instrument. No affiliation or e
 ## Virtual Starter
 
 The twelve Virtual Starter presets and their generator are part of Virtual under GNU GPL version 3. The oscillator tables are generated from harmonic coefficients in `presets.py`. The inactive sample slot contains zeroes. No third-party preset files, recorded samples or factory wavetables are included. Copy `presets.py` to an empty folder and run `python3 presets.py` there to regenerate the standalone patches.
+
+The browser, controls and effect ordering follow the corresponding open-source desktop editor and synthesis code at the pinned revision above. The wavetable and sample selectors generate their own sounds locally using `gui/tones.js`.

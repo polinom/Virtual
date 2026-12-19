@@ -164,7 +164,10 @@ Patch::Patch(json data) : document(std::move(data)) {
     parameters.push_back({info, item.second, id, info.default_value});
     const double value = s.count(key) ? s.at(key).get<double>() : info.default_value;
     require(std::isfinite(value), "invalid parameter");
-    set(parameters.back(), value);
+    const bool newerMorph = key.find("_spectral_morph_type") != std::string::npos &&
+                            value > info.max && value <= 255 && value == std::floor(value);
+    set(parameters.back(), newerMorph ? 0.0 : value);
+    if (newerMorph) inactiveMorphs.emplace(key, int(value));
   }
   auto array = [&](const char* key, size_t max) -> const json& {
     if (!s.count(key)) s[key] = json::array();
@@ -191,7 +194,13 @@ Patch::Patch(json data) : document(std::move(data)) {
   auto* sample = engine.getSample();
   if (s.count("sample")) {
     const auto& a = s.at("sample");
-    int n = integer(a.at("length"), 16, 441000);
+    // A base64 PCM16 channel takes at least 8/3 bytes per frame. The
+    // document cap bounds allocation regardless of the source sample rate.
+    constexpr int maxFrames = maxPatchBytes / 8 * 3;
+    const double frames = a.at("length");
+    require(frames >= 16 && frames <= maxFrames && std::floor(frames) == frames,
+            "invalid embedded sample length (16 to 1572864 frames)");
+    const int n = int(frames);
     integer(a.at("sample_rate"), 1000, 384000);
     checkBlob(a.at("samples"), n * sizeof(int16_t));
     if (a.count("samples_stereo")) checkBlob(a.at("samples_stereo"), n * sizeof(int16_t));
@@ -208,6 +217,15 @@ Patch::Patch(json data) : document(std::move(data)) {
 void Patch::connect(int index, const json& route) {
   const std::string source = route.at("source"), dest = route.at("destination");
   if (source.empty() && dest.empty()) return;
+  // 1.5.x presets may modulate a phase input absent from this engine.
+  // Keep the original slot and its amount, so later routes retain their IDs.
+  if (dest == "osc_1_spectral_morph_phase" || dest == "osc_2_spectral_morph_phase" ||
+      dest == "osc_3_spectral_morph_phase") {
+    require(engine.getModulationSource(source) != nullptr, "unsupported modulation source");
+    if (route.count("line_mapping")) checkLine(route.at("line_mapping"));
+    inactiveRoutes.push_back(index);
+    return;
+  }
   auto* slot = engine.getModulationBank().atIndex(index);
   vital::modulation_change change{};
   change.source = engine.getModulationSource(source);
@@ -230,6 +248,24 @@ void Patch::connect(int index, const json& route) {
   engine.connectModulation(change);
 }
 
+void Patch::editCurve(int index, bool remap, const json& curve) {
+  checkLine(curve);
+  require(curve.at("name").is_string() && curve.at("smooth").is_boolean(), "invalid curve metadata");
+  auto& settings = document.at("settings");
+  if (remap) {
+    auto& route = settings.at("modulations").at(index);
+    require(route.at("source") != "", "choose a route first");
+    auto* slot = engine.getModulationBank().atIndex(index);
+    slot->modulation_processor->lineMapGenerator()->jsonToState(curve);
+    route["line_mapping"] = curve;
+  } else {
+    require(index >= 0 && index < vital::kNumLfos, "invalid LFO");
+    engine.getLfoSource(index)->jsonToState(curve);
+    auto& lines = settings.at("lfos");
+    if (index < lines.size()) lines[index] = curve;
+  }
+}
+
 void Patch::prepare(int rate) {
   engine.setSampleRate(rate);
   engine.checkOversampling();
@@ -243,7 +279,10 @@ Parameter* Patch::find(uint32_t id) {
 void Patch::set(Parameter& p, double value, bool modulation) {
   if (!std::isfinite(value)) return;
   if (modulation) p.modulation = std::clamp(value, -1e9, 1e9);
-  else p.base = p.limit(value);
+  else {
+    p.base = p.limit(value);
+    if (p.base != 0 && !inactiveMorphs.empty()) inactiveMorphs.erase(p.info.name);
+  }
   const float v = p.limit(p.base + p.modulation);
   p.control->set(v);
   if (p.info.name == "bypass") bypass = v != 0;
@@ -254,6 +293,7 @@ void Patch::set(Parameter& p, double value, bool modulation) {
 std::string Patch::save() {
   auto& s = document.at("settings");
   for (auto& p : parameters) s[p.info.name] = p.base;
+  for (const auto& entry : inactiveMorphs) s[entry.first] = entry.second;
   // Keep the original PCM and wave bytes. Requantising on each save loses detail.
   auto& tables = s["wavetables"];
   while (tables.size() < waves.size()) tables.push_back(waves[tables.size()]->stateToJson());

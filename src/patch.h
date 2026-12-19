@@ -30,11 +30,15 @@ struct Patch {
   std::array<std::unique_ptr<WavetableCreator>, vital::kNumOscillators> waves;
   json document;
   bool bypass = false;
+  // Preserve unsupported spectral selectors until the user explicitly replaces them.
+  std::unordered_map<std::string, int> inactiveMorphs;
+  std::vector<int> inactiveRoutes;
 
   explicit Patch(json data = nullptr);
   void prepare(int sampleRate);
   Parameter* find(uint32_t id);
   void set(Parameter& p, double value, bool modulation = false);
+  void editCurve(int index, bool remap, const json& curve);
   std::string save();
   void connect(int index, const json& assignment);
 };

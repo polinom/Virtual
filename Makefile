@@ -21,7 +21,7 @@ build/synthesis.o:
 .PHONY: all test package
 all: package
 package: $(MODULE)
-	cp gui/index.html gui/editor.js gui/library.js gui/style.css gui/library.css build/Virtual.wclap/
+	cp gui/index.html gui/editor.js gui/library.js gui/style.css gui/library.css gui/synth.css gui/tones.js gui/tables.js gui/rack.js build/Virtual.wclap/
 	python3 package.py
 
 OPENDAW ?= ..
@@ -30,6 +30,7 @@ test: package
 	node tests/bridge.mjs
 	node tests/example.mjs
 	node tests/presets.mjs
+	node tests/tones.mjs
 
 .PHONY: compare
 REFERENCE ?= /Library/Audio/Plug-Ins/CLAP/Vital.clap

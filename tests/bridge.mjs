@@ -9,7 +9,8 @@ const files = ["module.wasm", "index.html"].map((path) => ({
 const wasm = new WebAssembly.Module(files[0].bytes)
 assert(WebAssembly.Module.imports(wasm).every((e) => e.module === "wasi_snapshot_preview1"))
 const rms = (a) => Math.sqrt(a.reduce((s, v) => s + v * v, 0) / a.length)
-const frequency = (audio, sr) => (audio.filter((v, i) => v >= 0 && audio[i - 1] < 0).length * sr) / audio.length
+const frequency = (audio, sr) =>
+  (audio.filter((v, i) => v >= 0 && audio[i - 1] < 0).length * sr) / audio.length
 const data = (bytes) => JSON.parse(new TextDecoder().decode(bytes))
 const h = await load(files)
 assert(h.plugins[0].features.includes("instrument"))
@@ -29,9 +30,9 @@ const ms = performance.now() - time
 assert(rms(audio) > 0.05)
 assert(Math.abs(frequency(audio, 48000) - 440) < 2)
 console.log("A4", { rms: rms(audio), hz: frequency(audio, 48000), msForTwoSeconds: ms })
-h.send({scope:true})
+h.send({ scope: true })
 h.process()
-h.send({scope:true})
+h.send({ scope: true })
 assert.deepEqual(h.messages.at(-1).trace, Array.from(h.left))
 h.set(controls.osc_1_transpose, 12)
 h.render(2048)
@@ -82,7 +83,12 @@ s.modulation_1_amount = 0.5
 const sine = Float32Array.from({ length: 2048 }, (_, i) => Math.sin((2 * Math.PI * i) / 2048))
 s.wavetables[0].name = "Test sine"
 s.wavetables[0].groups[0].components[0].keyframes[0].wave_data = Buffer.from(sine.buffer).toString("base64")
-s.sample = { name: "Silence", length: 1024, sample_rate: 44100, samples: Buffer.alloc(2048).toString("base64") }
+s.sample = {
+  name: "Silence",
+  length: 1024,
+  sample_rate: 44100,
+  samples: Buffer.alloc(2048).toString("base64"),
+}
 h.changes.length = 0
 h.send(patch)
 h.save()
@@ -128,6 +134,31 @@ for (const damage of [
   h.send({ export: true })
   assert.deepEqual(h.messages.at(-1), data(h.state))
 }
+// A long, inactive PCM slot and later 1.x spectral parameters should survive
+// editing without using unavailable engine inputs or moving subsequent routes.
+const newer = structuredClone(patch)
+const ns = newer.settings
+newer.synth_version = "1.5.5"
+ns.sample = {
+  name: "Silence",
+  sample_rate: 44100,
+  length: 524288,
+  samples: Buffer.alloc(1048576).toString("base64"),
+}
+ns.osc_1_spectral_morph_type = 13
+ns.modulations[0] = { source: "lfo_1", destination: "osc_1_spectral_morph_phase" }
+ns.modulations[1] = { source: "macro_control_1", destination: "osc_1_level" }
+h.send(newer)
+assert.deepEqual(h.messages.at(-1).inactiveRoutes, [0])
+assert.equal(h.messages.at(-1).inactiveMorphs.osc_1_spectral_morph_type, 13)
+h.send({ export: true })
+const retained = h.messages.at(-1).settings
+assert.deepEqual(retained.sample, ns.sample)
+assert.equal(retained.osc_1_spectral_morph_type, 13)
+assert.deepEqual(retained.modulations.slice(0, 2), ns.modulations.slice(0, 2))
+h.send({ id: controls.osc_1_spectral_morph_type, value: 0 })
+h.send({ export: true })
+assert.equal(h.messages.at(-1).settings.osc_1_spectral_morph_type, 0)
 h.close()
 h.release()
 

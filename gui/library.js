@@ -70,7 +70,7 @@ async function describe(file) {
   }
 }
 
-export function createLibrary({ message, warn, release, fit, keyboard }) {
+export function createLibrary({ message, warn, release, fit }) {
   const panel = $("#bank")
   const browse = $("#browse")
   const list = $("#choices")
@@ -272,10 +272,9 @@ export function createLibrary({ message, warn, release, fit, keyboard }) {
   $("#next").onclick = () => step(1)
   $("#undo").onclick = () => choose(back.at(-1), -1)
   $("#redo").onclick = () => choose(forward.at(-1), 1)
-  $("#init").onclick = () => choose({ data: { init: true } })
-  $("#initialize").onclick = () => $("#init").click()
-  $("#download").onclick = () => $("#save").click()
-  $("#sync").onclick = () => $("#refresh").click()
+  $("#initialize").onclick = () => choose({ data: { init: true } })
+  $("#download").onclick = () => message({ export: true })
+  $("#sync").onclick = () => message({ read: true })
 
   function update(next) {
     const switched = pending?.saved
@@ -317,7 +316,7 @@ export function createLibrary({ message, warn, release, fit, keyboard }) {
     showMenu(false)
     document.body.classList.toggle("browsing", open)
     browse.setAttribute("aria-expanded", String(open))
-    keyboard(open)
+    release()
     fit()
     if (open) {
       list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" })
@@ -377,6 +376,10 @@ export function createLibrary({ message, warn, release, fit, keyboard }) {
     }
   }
   document.addEventListener("keydown", (e) => {
+    if (panel.hidden && e.key === "Escape" && !menu.hidden) {
+      showMenu(false)
+      return
+    }
     if (panel.hidden || e.target.matches(".macro-label") || e.ctrlKey || e.metaKey || e.altKey) return
     if (e.key === "Escape") {
       if (!menu.hidden) showMenu(false)
@@ -434,7 +437,7 @@ export function createLibrary({ message, warn, release, fit, keyboard }) {
   function audition(held) {
     clearInterval(scopeTimer)
     scopeTimer = null
-    if (held && !panel.hidden) {
+    if (held) {
       message({ scope: true })
       scopeTimer = setInterval(() => message({ scope: true }), 65)
     } else draw([0, 0])

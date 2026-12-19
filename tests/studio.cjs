@@ -33,7 +33,7 @@ module.exports = async (page) => {
     await gui.locator("#name").getByText("Night Glass").waitFor()
     console.log("Reopened", await gui.locator("#name").innerText())
     const download = page.waitForEvent("download")
-    await gui.locator("#save").click()
+    await gui.locator("#download").click()
     await (await download).saveAs("build/reopened.vital")
     const fs = require("fs")
     assert(fs.readFileSync("build/reopened.vital").equals(fs.readFileSync("dist/Night Glass.vital")))
@@ -88,6 +88,41 @@ module.exports = async (page) => {
     await click("Open UI")
     await pause(1000)
     await gui.locator(".knob").first().waitFor()
+    if (process.env.VIRTUAL_TEST_PRESET) {
+      const fs = require("node:fs")
+      const path = process.env.VIRTUAL_TEST_PRESET
+      const original = JSON.parse(fs.readFileSync(path, "utf8").replace(/\0$/, ""))
+      await gui.locator("#options").click()
+      const picker = page.waitForEvent("filechooser")
+      await gui.locator("#add-files").click()
+      await (await picker).setFiles(path)
+      await gui.locator("#name").getByText(original.preset_name, { exact: true }).waitFor({ timeout: 20000 })
+      const notice = gui.locator("#notice")
+      if (await notice.isVisible()) {
+        console.log(await notice.innerText())
+        await notice.click()
+      }
+      await gui.getByLabel("Preview note 60", { exact: true }).hover()
+      await page.mouse.down()
+      await pause(750)
+      const level = await peak()
+      await page.mouse.up()
+      assert(Number.isFinite(level) && level > 0.0001)
+      await gui.locator("nav").getByText("Matrix").click()
+      const download = page.waitForEvent("download")
+      await gui.locator("#download").click()
+      const exported = JSON.parse(fs.readFileSync(await (await download).path()))
+      assert.deepEqual(exported.settings.sample, original.settings.sample)
+      assert.deepEqual(exported.settings.wavetables, original.settings.wavetables)
+      assert.deepEqual(exported.settings.modulations, original.settings.modulations)
+      for (const [k, v] of Object.entries(original.settings))
+        if (k.endsWith("_spectral_morph_type")) assert.equal(exported.settings[k], v)
+      console.log(
+        "PASS: local Studio import, preview and retained sample, wavetables, spectral modes and routing",
+        level,
+      )
+      return
+    }
     await gui.locator("#browse").click()
     const presets = gui.locator(".patch")
     assert.equal(await presets.count(), 12)
@@ -163,6 +198,6 @@ module.exports = async (page) => {
     await click("Save")
     await (await bundle).saveAs("build/Virtual.odb")
   } finally {
-    await page.screenshot({ path: "build/studio.png" })
+    if (!process.env.VIRTUAL_TEST_PRESET) await page.screenshot({ path: "build/studio.png" })
   }
 }

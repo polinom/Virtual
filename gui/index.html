@@ -10,8 +10,9 @@
     <title>Virtual</title>
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="library.css" />
+    <link rel="stylesheet" href="synth.css" />
   </head>
-  <body>
+  <body class="studio">
     <header>
       <strong
         ><svg viewBox="0 0 36 26" aria-hidden="true">
@@ -64,9 +65,6 @@
           <button id="sync">Refresh from host</button>
         </div>
       </div>
-      <button id="init" title="Reset to the initial patch">Init</button>
-      <button id="load">Import</button><button id="save">Export</button>
-      <button id="refresh" title="Read the current host parameters" aria-label="Refresh">↻</button>
       <input hidden id="file" type="file" multiple accept=".vital,application/json" />
       <input hidden id="directory" type="file" multiple webkitdirectory />
       <label class="master"
@@ -109,8 +107,8 @@
         </div>
       </section>
     </section>
+    <aside></aside>
     <main>
-      <aside></aside>
       <article></article>
       <section id="mod"></section>
     </main>

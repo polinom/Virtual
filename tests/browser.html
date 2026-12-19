@@ -15,12 +15,22 @@
 <script type="module">
   import { load } from "./host.mjs"
   const files = await Promise.all(
-    ["module.wasm", "index.html", "editor.js", "style.css", "bank.js", "library.css", "library.js"].map(
-      async (path) => ({
-        path,
-        bytes: new Uint8Array(await (await fetch("../build/Virtual.wclap/" + path)).arrayBuffer()),
-      }),
-    ),
+    [
+      "module.wasm",
+      "index.html",
+      "editor.js",
+      "style.css",
+      "bank.js",
+      "library.css",
+      "synth.css",
+      "tones.js",
+      "tables.js",
+      "rack.js",
+      "library.js",
+    ].map(async (path) => ({
+      path,
+      bytes: new Uint8Array(await (await fetch("../build/Virtual.wclap/" + path)).arrayBuffer()),
+    })),
   )
   let port
   const h = (window.host = await load(files, 48000, undefined, (bytes) =>

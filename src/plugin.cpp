@@ -11,7 +11,7 @@ const char* const features[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEAT
                                CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 const clap_plugin_descriptor_t descriptor{
   CLAP_VERSION, "com.polinom.virtual", "Virtual", "polinom", "https://github.com/polinom/Virtual",
-  "", "", "0.1.2", "Spectral wavetable instrument", features
+  "", "", "0.2.0", "Spectral wavetable instrument", features
 };
 
 struct Instrument {
@@ -167,7 +167,17 @@ struct Instrument {
       std::vector<float> points;
       for (int i = 0; i < 256; ++i)
         points.push_back(table->getBuffer(0)[i * vital::WaveFrame::kWaveformSize / 256]);
-      tables.push_back({{"name",table->getName()}, {"samples", points}});
+      auto frames = json::array();
+      // Sample the rendered engine table, including intermediate keyframes.
+      int count = table->numFrames();
+      for (int f = 0; f < count; f += 8) {
+        std::vector<int> row;
+        for (int i = 0; i < 128; ++i)
+          row.push_back(int(std::clamp(table->getBuffer(f)[i * vital::WaveFrame::kWaveformSize / 128], -1.f, 1.f) * 32767));
+        frames.push_back(std::move(row));
+      }
+      tables.push_back({{"name",table->getName()}, {"samples", points}, {"frames",std::move(frames)}});
+
     }
     auto lines = json::array();
     for (int i = 0; i < vital::kNumLfos; ++i)
@@ -188,7 +198,19 @@ struct Instrument {
       auto it = patch->document.find(key);
       return it != patch->document.end() && it->is_string() ? *it : json("");
     };
-    send({{"author",field("author")}, {"comments",field("comments")}, {"style",field("preset_style")},
+    auto* pcm = patch->engine.getSample();
+    std::vector<float> peaks;
+    int length = pcm->originalLength();
+    for (int i = 0; i < 256; ++i) {
+      float peak = 0.f;
+      for (int j = i * length / 256; j < (i + 1) * length / 256; ++j)
+        peak = std::max(peak, std::abs(pcm->buffer()[j]));
+      peaks.push_back(peak);
+    }
+    auto compatibility = json::object();
+    for (const auto& entry : patch->inactiveMorphs) compatibility[entry.first] = entry.second;
+    send({{"inactiveMorphs",compatibility}, {"inactiveRoutes",patch->inactiveRoutes},
+          {"peaks",std::move(peaks)}, {"author",field("author")}, {"comments",field("comments")}, {"style",field("preset_style")},
           {"name",patch->document.at("preset_name")}, {"params",std::move(list)},
           {"tables",std::move(tables)}, {"lines",std::move(lines)}, {"macros",std::move(macros)},
           {"sources",sources}, {"targets",targets}, {"routes",settings.at("modulations")},
@@ -197,11 +219,31 @@ struct Instrument {
 
   void editStructure(const json& msg) {
     auto& settings = patch->document.at("settings");
-    if (msg.count("route")) {
+    if (msg.count("asset") && (msg.at("asset") == "lfo" || msg.at("asset") == "remap")) {
+      // Keep held notes sounding during point and curvature drags.
+      patch->editCurve(msg.at("index"), msg.at("asset") == "remap", msg.at("data"));
+      if (msg.value("dragging", false)) return;
+    } else if (msg.count("asset")) {
+      patch->save();
+      auto doc = patch->document;
+      auto& s = doc.at("settings");
+      const std::string type = msg.at("asset");
+      const int index = msg.at("index");
+      const auto& data = msg.at("data");
+      if (type == "sample") s["sample"] = data;
+      else if (type == "table") s.at("wavetables").at(index) = data;
+      else throw std::invalid_argument("unknown asset");
+      replace(std::move(doc));
+    } else if (msg.count("route")) {
       int i = msg.at("route");
       patch->save();
       auto doc = patch->document;
-      doc.at("settings").at("modulations").at(i) = {{"source", msg.at("source")}, {"destination", msg.at("destination")}};
+      auto& slot = doc.at("settings").at("modulations").at(i);
+      if (msg.at("source") == "") slot = json::object();
+      slot["source"] = msg.at("source");
+      slot["destination"] = msg.at("destination");
+      if (msg.count("amount"))
+        doc.at("settings").at("modulation_" + std::to_string(i + 1) + "_amount") = msg.at("amount");
       replace(std::move(doc));
     } else if (msg.count("wave")) {
       int i = msg.at("wave"), shape = msg.at("shape");
@@ -255,7 +297,7 @@ struct Instrument {
       if (msg.count("settings")) {
         replace(std::move(msg));
         snapshot();
-      } else if (msg.count("wave") || msg.count("line") || msg.count("route")) {
+      } else if (msg.count("asset") || msg.count("wave") || msg.count("line") || msg.count("route")) {
         editStructure(msg);
       } else if (msg.count("init")) {
         replace(nullptr);
@@ -285,6 +327,7 @@ struct Instrument {
         auto* p = patch->find(msg.at("id"));
         if (!p) return false;
         patch->set(*p, msg.at("value"));
+        patch->inactiveMorphs.erase(p->info.name);
         report(*p);
         requestFlush();
       } else if (msg.count("read")) snapshot();

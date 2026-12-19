@@ -59,11 +59,7 @@ input:focus-visible,
 header,
 nav,
 footer,
-.row,
-.strip,
-.tabs,
 .tools,
-.route,
 .master,
 strong,
 #wheels {
@@ -118,7 +114,8 @@ nav .active {
   line-height: 22px;
   color: var(--accent);
 }
-.presets button:hover, #browse[aria-expanded="true"] {
+.presets button:hover,
+#browse[aria-expanded="true"] {
   background: #343041;
 }
 #browse {
@@ -183,7 +180,6 @@ article,
   scrollbar-color: #636973 transparent;
 }
 aside,
-.panel,
 #wheels {
   background: var(--panel);
   border-radius: 5px;
@@ -198,23 +194,6 @@ aside .knob {
   flex: none;
   min-width: 54px;
 }
-.panel {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: max-content;
-  overflow: hidden;
-}
-.strip {
-  flex-direction: row;
-  flex: 1;
-  min-height: 85px;
-  padding-right: 6px;
-  gap: 3px;
-}
-.strip > .rail {
-  align-self: stretch;
-}
 .rail {
   background: #33373c;
   display: flex;
@@ -227,9 +206,6 @@ aside .knob {
   border-radius: 5px 0 0 5px;
 }
 .rail b,
-.heading,
-.tabs,
-.fx b,
 .tools b {
   font-size: 10px;
   text-transform: uppercase;
@@ -253,13 +229,6 @@ aside .knob {
   border-color: var(--accent);
   background: var(--accent);
   box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent);
-}
-.off .knob,
-.off .wave,
-.off .plot,
-.off select {
-  filter: saturate(0.15);
-  opacity: 0.61;
 }
 .knob {
   --size: clamp(36px, 3.5vw, 42px);
@@ -326,86 +295,6 @@ aside .knob {
 .knob.drag .face {
   filter: brightness(1.35);
 }
-.wave {
-  background: var(--deep);
-  align-self: stretch;
-  min-width: 92px;
-  flex: 2.65;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  margin: 6px 1px;
-  border-radius: 5px;
-  overflow: hidden;
-}
-.wave select,
-.sample-name {
-  font-size: 11px;
-  text-align: center;
-  border-radius: 0;
-  width: 100%;
-  background: #2b2f34;
-  padding: 3px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.plot {
-  display: block;
-  width: 100%;
-  min-height: 36px;
-  flex: 1;
-  height: 0;
-  border-radius: 4px;
-  background-color: var(--deep);
-  background-image:
-    linear-gradient(to right, #ffffff0c 1px, transparent 1px),
-    linear-gradient(to bottom, #ffffff0c 1px, transparent 1px);
-  background-size: 12.5% 25%;
-  color: var(--accent);
-}
-.plot polyline {
-  stroke: currentColor;
-  stroke-width: 1.8;
-  vector-effect: non-scaling-stroke;
-  fill: none;
-  stroke-linejoin: round;
-}
-.plot polygon {
-  fill: currentColor;
-  opacity: 0.12;
-}
-.row {
-  justify-content: space-evenly;
-  padding: 5px 4px;
-  gap: 2px;
-}
-.sample {
-  min-height: 62px;
-  flex: 0.66;
-}
-.sample .rail {
-  padding: 4px 0;
-  gap: 4px;
-}
-.sample-name {
-  width: 21%;
-  padding: 7px;
-  border-radius: 4px;
-}
-.filters {
-  display: flex;
-  gap: 6px;
-  flex: 1.2;
-  --accent: var(--warm);
-}
-.filter {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.heading,
-.tabs,
 .tools {
   background: #33373c;
   display: flex;
@@ -413,55 +302,6 @@ aside .knob {
   gap: 7px;
   padding: 5px 8px;
   min-height: 30px;
-}
-.heading select {
-  margin-left: auto;
-  max-width: 50%;
-  font-size: 11px;
-  background: var(--bg);
-  padding: 3px 6px;
-}
-.filter .row {
-  flex: 1;
-}
-#mod {
-  --accent: var(--mint);
-}
-.tabs {
-  gap: 3px;
-  padding: 4px 7px;
-}
-.tabs button {
-  padding: 4px 0;
-  flex: 1;
-  font-size: 11px;
-  background: transparent;
-  color: #b6babe;
-}
-.tabs .active,
-.tabs button:hover {
-  background: #202429;
-  color: var(--accent);
-}
-.tabs select {
-  width: 26%;
-  padding: 4px;
-  background: #24282d;
-}
-#mod .plot {
-  margin: 7px 7px 0;
-  width: calc(100% - 14px);
-  min-height: 50px;
-}
-#mod .row {
-  padding: 7px 4px;
-}
-#mod .panel {
-  min-height: 0;
-}
-#mod .voice {
-  --accent: #b297ff;
-  flex: none;
 }
 footer {
   gap: 7px;
@@ -507,27 +347,6 @@ footer {
 .key.held {
   background: var(--accent);
 }
-.fx {
-  flex: none;
-  padding-bottom: 4px;
-}
-.fx .row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
-  row-gap: 9px;
-}
-.fx .knob {
-  max-width: 92px;
-}
-.fx .knob span {
-  white-space: normal;
-  min-height: 24px;
-  line-height: 12px;
-  overflow-wrap: anywhere;
-}
-.fx .row {
-  grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));
-}
 .tools {
   justify-content: space-between;
   position: sticky;
@@ -537,7 +356,6 @@ footer {
 }
 .tools input,
 .param input,
-.route select,
 .param select {
   padding: 5px;
   background: #22262a;
@@ -545,24 +363,11 @@ footer {
   border-radius: 3px;
   min-width: 0;
 }
-.route,
 .param {
   padding: 6px 9px;
   background: var(--panel);
   border-radius: 4px;
   --accent: var(--mint);
-}
-.route select {
-  width: 31%;
-  flex: 1;
-}
-.route .knob {
-  flex: none;
-  width: 58px;
-  --size: 30px;
-}
-.route b {
-  width: 18px;
 }
 .param {
   display: grid;
