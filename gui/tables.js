@@ -1,4 +1,5 @@
-import { tables, samples, makeTable, importTable, importWav } from "./tones.js"
+import { openWavetable, restoreTables } from "./wavetable.js"
+import { tables, samples, importTable, importWav } from "./tones.js"
 let menu,
   generation = 0
 export const local = { tables: new Map(), samples: new Map(), lfos: new Map() }
@@ -15,6 +16,7 @@ export function localAsset(file, folder, sample) {
     },
   }
 }
+restoreTables(local.tables)
 export function closePicker() {
   menu?.remove()
   menu = null
@@ -295,51 +297,8 @@ export function wavePanel(ui, index) {
   const pencil = button(
     "",
     () => {
-      const canvas = graph("draw", 1024, 360)
-      const original = at(value(k))
-      const data = Float32Array.from(
-        { length: 2048 },
-        (_, i) => original[Math.floor((i * original.length) / 2048)],
-      )
-      const paint = () =>
-        trace(
-          canvas,
-          Array.from(data, (y, i) => [i / 2047, 0.5 - 0.48 * y]),
-          "#a987ff",
-          0.5,
-          0.45,
-        )
-      paint()
-      drag(canvas, (e, r) => {
-        let prev
-        function move(m) {
-          const x = Math.round(2047 * clamp((m.clientX - r.x) / r.width)),
-            y = clamp((0.5 - (m.clientY - r.y) / r.height) / 0.48, -1, 1)
-          if (prev && prev.x !== x)
-            for (let i = Math.min(x, prev.x); i <= Math.max(x, prev.x); i++)
-              data[i] = prev.y + ((y - prev.y) * (i - prev.x)) / (x - prev.x)
-          data[x] = y
-          prev = { x, y }
-          paint()
-        }
-        move(e)
-        return { move }
-      })
       closePicker()
-      menu = group(
-        "drawing",
-        el("div", "", "Draw a single cycle · OSC " + (index + 1)),
-        canvas,
-        group(
-          "inline",
-          button("Cancel", closePicker),
-          button("Replace table", () => {
-            message({ asset: "table", index, data: makeTable("Drawn", [data]) })
-            closePicker()
-          }),
-        ),
-      )
-      document.body.append(menu)
+      openWavetable(ui, index, local.tables).catch((error) => ui.warn(error.message))
     },
     "rename",
   )

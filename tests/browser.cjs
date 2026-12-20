@@ -115,6 +115,152 @@ server.listen(0, "127.0.0.1", async () => {
     await inner.locator(".knob").first().waitFor()
     await page.screenshot({ path: "build/editor.png" })
     if (process.argv[2] === "assignments") return await require("./assignments.cjs")(page, inner)
+    if (process.argv[2] === "spectrum") {
+      if (process.env.TEST_PRESET) {
+        await inner.locator("#file").setInputFiles(process.env.TEST_PRESET)
+        await page.waitForTimeout(650)
+      }
+      await inner.locator("nav").getByText("Advanced").click()
+      await page.evaluate(() => host.note(36, 0.85))
+      for (let i = 0; i < 18; i++) {
+        await page.evaluate(() => {
+          host.render(1600)
+        })
+        await page.waitForTimeout(33)
+      }
+      const scope = inner.locator(".analysis-wave")
+      const result = await scope.evaluate((c) => c.audio.map((a) => a.filter((x) => x !== 0).length))
+      assert(result.every((n) => n > 16000))
+      console.log("Stereo history", result, await inner.locator("#name").textContent())
+      await page.screenshot({ path: "build/spectrum.png" })
+      await inner.locator(".analysis-spectrum").screenshot({ path: "build/fft.png" })
+      return
+    }
+    if (process.argv[2] === "dimming") {
+      await inner.locator("nav").getByText("Advanced").click()
+      const states = () => inner.locator(".adv-box > .stack").evaluateAll((nodes) =>
+        nodes.map((node) => Number(getComputedStyle(node).opacity)),
+      )
+      assert.deepEqual(await states(), [1, 0.3, 0.3, 0.3, 0.3, 0.3])
+      await page.evaluate(() => {
+        host.send({ capture: true })
+        const doc = host.messages.at(-1).captured
+        doc.preset_name = "Unison test"
+        Object.assign(doc.settings, {
+          osc_1_unison_voices: 2,
+          osc_2_unison_voices: 6,
+          osc_3_on: 1,
+        })
+        host.send(doc)
+      })
+      await inner.locator("#name").getByText("Unison test").waitFor()
+      await inner.locator(".adv-box").nth(3).hover()
+      assert.deepEqual(await states(), [1, 1, 0.3, 0.3, 1, 0.3])
+      console.log("PASS: oscillator power and single vs multiple unison voices")
+      return
+    }
+    if (process.argv[2] === "motion") {
+      await page.evaluate(() => {
+        host.send({ capture: true })
+        const doc = host.messages.at(-1).captured,
+          s = doc.settings
+        doc.preset_name = "Spread study"
+        Object.assign(s, {
+          osc_1_unison_voices: 8,
+          osc_1_wave_frame: 50,
+          osc_1_pan: -0.35,
+          osc_1_spectral_morph_amount: 0.2,
+          osc_1_distortion_amount: 0.2,
+          modulation_1_amount: 0.35,
+        })
+        s.modulations[0] = { source: "lfo_1", destination: "osc_1_wave_frame" }
+        host.send(doc)
+      })
+      await inner.locator("#name").getByText("Spread study").waitFor()
+      await inner.locator("nav").getByText("Advanced").click()
+      const chart = inner.locator("canvas.voices").first()
+      const rows = () =>
+        chart.evaluate((c) =>
+          [20, 54, 88].map((y) =>
+            Array.from(c.getContext("2d").getImageData(0, y, c.width, 1).data)
+              .filter((v, i) => i % 4 === 3 && v)
+              .join(","),
+          ),
+        )
+      for (const [i, key] of ["frame_spread", "spectral_morph_spread", "distortion_spread"].entries()) {
+        const before = await rows()
+        const r = await inner
+          .locator('[data-param="osc_1_' + key + '"]')
+          .first()
+          .boundingBox()
+        await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2 - 25, { steps: 4 })
+        await page.mouse.up()
+        const after = await rows()
+        assert(after[i].length > before[i].length, key)
+      }
+      await chart.evaluate(() => {
+        window.stereoFrames = 0
+        window.addEventListener("message", (e) => {
+          if (e.data?.byteLength !== 4805 * 4) return
+          const a = new Float32Array(e.data)
+          if (a.subarray(640, 2688).some((x, i) => Math.abs(x - a[2756 + i]) > 0.0001)) window.stereoFrames++
+        })
+      })
+      const image = () => chart.evaluate((c) => c.toDataURL())
+      await page.evaluate(() => {
+        host.note(60, 0.8)
+        host.render(9600)
+      })
+      await page.waitForTimeout(250)
+      const a = await image()
+      await page.evaluate(() => {
+        host.render(9600)
+      })
+      await page.waitForTimeout(250)
+      assert.notEqual(await image(), a)
+      const count = await chart.evaluate(() => window.stereoFrames)
+      assert(count >= 21, count)
+      await page.screenshot({ path: "build/motion.png" })
+      console.log("PASS: three spread rows, moving LFO, stereo frames", count)
+      return
+    }
+    if (process.argv[2] === "browse") {
+      for (const [width, height] of [
+        [1368, 874],
+        [1090, 635],
+      ]) {
+        await page.setViewportSize({ width, height })
+        let reference
+        for (const tab of ["Voice", "Effects", "Matrix", "Advanced"]) {
+          await inner.locator("nav").getByText(tab, { exact: true }).click()
+          for (const viaMenu of [true, false]) {
+            if (viaMenu) await inner.locator("#options").click()
+            await inner.locator(viaMenu ? "#menu-browse" : "#name").click()
+            await inner.locator("#bank").waitFor()
+            if (width === 1368 && tab === "Advanced" && viaMenu)
+              await page.screenshot({ path: "build/browse.png" })
+            const layout = await inner.locator("body").evaluate((body) =>
+              ["#bank", "#catalog", "#filters", "aside", "#keys"].map((selector) => {
+                const { x, y, width, height } = body.querySelector(selector).getBoundingClientRect()
+                return [x, y, width, height]
+              }),
+            )
+            reference ??= layout
+            assert.deepEqual(layout, reference, tab + (viaMenu ? " menu" : " title"))
+            assert(layout[0][3] > height * 0.8)
+            assert(layout[4][1] >= layout[0][1] + layout[0][3])
+            assert(await inner.locator("article").isHidden())
+            await inner.locator("#dismiss").click()
+            assert(await inner.locator("article." + tab.toLowerCase()).isVisible())
+          }
+        }
+      }
+      console.log("PASS: matching preset browser layout from menu and title across four tabs and two sizes")
+      return
+    }
+    if (process.argv[2] === "waveedit") return await require("./waveedit.cjs")(page, inner)
     if (process.argv[2] === "random") return await require("./random.cjs")(page, inner)
     if (process.argv[2] === "effects") return await require("./effects.cjs")(page, inner)
     if (process.argv[2] === "banks") return await require("./banks.cjs")(page, inner)

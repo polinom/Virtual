@@ -50,8 +50,7 @@
 .browsing nav,
 .studio .master span,
 .studio #browse span + span,
-.browsing article,
-.browsing #mod {
+.studio.browsing main {
   display: none;
 }
 .studio header > .presets,

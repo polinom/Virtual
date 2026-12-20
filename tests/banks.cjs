@@ -85,7 +85,13 @@ module.exports = async (page, inner) => {
   execFileSync("python3", [
     "-c",
     `
-import zipfile, pathlib, struct
+import zipfile, pathlib, struct, json
+with zipfile.ZipFile("build/titles.vitalbank","w") as z:
+ doc=json.loads(pathlib.Path("build/test.vital").read_text())
+ doc.pop("preset_name",None)
+ z.writestr("Titles/Presets/Named File.vital",json.dumps(doc))
+ doc["preset_name"]="UNTITLED"
+ z.writestr("Titles/Presets/Second.vital",json.dumps(doc))
 with zipfile.ZipFile("build/subset.vitalbank") as z:
  assert z.namelist()==["Virtual Starter/Presets/Velvet Tines.vital"]
 with zipfile.ZipFile("build/Virtual Essentials.vitalbank") as a, zipfile.ZipFile("build/round-trip.vitalbank") as b:
@@ -159,6 +165,13 @@ for f in ["current","user"]:
   assert json.loads(z.read(z.namelist()[0]))["settings"]["osc_1_pan"]==1
 `,
   ])
+  await load("build/titles.vitalbank")
+  await folder("Titles").waitFor()
+  for (const title of ["Named File", "Second"]) {
+    await loc("choices").getByText(title, { exact: true }).click()
+    await loc("name").getByText(title, { exact: true }).waitFor()
+    assert.equal(await loc("preset-name").textContent(), title)
+  }
   for (const [file, name, count] of JSON.parse(process.env.TEST_BANKS || "[]")) {
     await load(file)
     await folder(name).waitFor({ timeout: 30000 })

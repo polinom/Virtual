@@ -42,6 +42,9 @@ function readFavorites() {
 
 // Only retain the File handle and metadata when indexing a folder. Native
 // presets put metadata before "settings", often followed by megabytes of PCM.
+function fileTitle(title, file) {
+  return !text(title).trim() || /^untitled$/i.test(title.trim()) ? file.name.replace(/\.vital$/i, "") : title
+}
 async function describe(file) {
   const path = file.webkitRelativePath || file.name
   const folders = path.split("/").slice(0, -1)
@@ -71,7 +74,7 @@ async function describe(file) {
     folder: "local/" + folder,
     folderName: folder,
     name: file.name.replace(/\.vital$/i, ""),
-    title: text(info.preset_name),
+    title: fileTitle(info.preset_name, file),
     style: text(info.preset_style),
     author: text(info.author),
     date: file.lastModified,
@@ -262,7 +265,11 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
         const bytes = await item.file.arrayBuffer()
         const doc = JSON.parse(new TextDecoder().decode(bytes).replace(/\0$/, ""))
         if (!doc?.settings || !doc.synth_version) throw Error()
-        pending.bytes = bytes
+        const title = fileTitle(doc.preset_name, item.file)
+        pending.bytes =
+          title === doc.preset_name
+            ? bytes
+            : new TextEncoder().encode(JSON.stringify({ ...doc, preset_name: title })).buffer
       }
       message({ capture: true })
     } catch {
@@ -336,6 +343,13 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
   $("#dismiss").onclick = () => show(false)
   $("#menu-browse").onclick = () => show(true)
   $("#menu-export").onclick = () => message({ export: true })
+  function capture() {
+    return new Promise((resolve, reject) => {
+      if (pending || capturing || !patch) return reject(Error("Wait for the preset to finish loading."))
+      capturing = { resolve, reject }
+      message({ capture: true })
+    })
+  }
   createBanks({
     entries,
     describe,
@@ -353,13 +367,7 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
       }
       refresh()
     },
-    capture() {
-      return new Promise((resolve, reject) => {
-        if (pending || capturing || !patch) return reject(Error("Wait for the preset to finish loading."))
-        capturing = { resolve, reject }
-        message({ capture: true })
-      })
-    },
+    capture,
     save: (entry) => choose(entry),
   })
   $("#options").onclick = () => showMenu(menu.hidden)
@@ -475,5 +483,5 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
     }
     return false
   }
-  return { update, receive, draw }
+  return { update, receive, draw, capture }
 }

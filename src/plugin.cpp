@@ -11,7 +11,7 @@ const char* const features[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEAT
                                CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 const clap_plugin_descriptor_t descriptor{
   CLAP_VERSION, "com.polinom.virtual", "Virtual", "polinom", "https://github.com/polinom/Virtual",
-  "", "", "0.3.5", "Spectral wavetable instrument", features
+  "", "", "0.3.7", "Spectral wavetable instrument", features
 };
 
 struct Instrument {
@@ -34,7 +34,10 @@ struct Instrument {
   // The stereo extension contains right-channel route totals and RAND 1–4.
   static constexpr int rightRoutes = pcmOffset + 2048;
   static constexpr int rightRandom = rightRoutes + vital::kMaxModulationConnections;
-  std::array<float, rightRandom + vital::kNumRandomLfos> frameData{};
+  static constexpr int rightPcm = rightRandom + vital::kNumRandomLfos;
+  std::array<float, rightPcm + 2049> frameData{};
+  bool analysis = false;
+  std::array<float, 2048> rightHistory{};
   std::array<float, 2048> history{};
   std::array<uint16_t, 128> pressed{};
   std::array<std::array<float, 16>, 128> velocity{};
@@ -42,7 +45,7 @@ struct Instrument {
   std::array<const vital::StatusOutput*, 42> status{};
   std::array<vital::Output*, 3> cutoffBase{}, cutoffOffset{};
   bool visuals = false, effectMeters = false, wasActive = false;
-  int cursor = 0, elapsed = 0;
+  int cursor = 0, elapsed = 0, freshSamples = 0;
   float peak = 0;
 
   void bindMeters() {
@@ -83,19 +86,24 @@ struct Instrument {
     status[i++] = engine.getStatusOutput("phaser_cutoff");
     for (int j = 0; j < 3; ++j) engine.getWavetable(j)->request_preview = true;
     history.fill(0);
-    cursor = elapsed = 0;
+    rightHistory.fill(0);
+    cursor = elapsed = freshSamples = 0;
     peak = 0;
   }
 
   void publish(float** out, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) {
+      rightHistory[cursor & 2047] = out[1][i];
       history[cursor++ & 2047] = out[0][i];
       peak = std::max({peak, std::abs(out[0][i]), std::abs(out[1][i])});
     }
     cursor &= 2047;
     elapsed += n;
-    if (elapsed < rate / 30) return;
-    elapsed %= rate / 30;
+    // Tell the editor how much of each overlapping stereo window is new.
+    freshSamples = std::min(2048, freshSamples + int(n));
+    const int interval = analysis ? std::min(1920, rate / 60) : rate / 30;
+    if (elapsed < interval) return;
+    elapsed %= interval;
     int voices = patch->engine.getNumActiveVoices();
     bool active = voices || peak > 0.00001f;
     // Modulation keeps running between notes. Only the visible effects rack
@@ -148,8 +156,14 @@ struct Instrument {
     }
     for (int i = 0; i < 128; ++i) frameData[128+i] = pressed[i] != 0;
     for (int i = 0; i < 2048; ++i) frameData[pcmOffset+i] = active ? history[(cursor+i) & 2047] : 0;
+    if (analysis) {
+      frameData.back() = freshSamples;
+      freshSamples = 0;
+      for (int i = 0; i < 2048; ++i)
+        frameData[rightPcm+i] = active ? rightHistory[(cursor+i) & 2047] : 0;
+    }
     if (auto* view = extension<clap_host_webview_t>(CLAP_EXT_WEBVIEW))
-      view->send(host, frameData.data(), sizeof(frameData));
+      view->send(host, frameData.data(), analysis ? sizeof(frameData) : rightPcm * sizeof(float));
   }
 
   template<class T> const T* extension(const char* name) const {
@@ -467,9 +481,47 @@ struct Instrument {
   bool receive(const void* buffer, uint32_t size) {
     try {
       auto msg = parse(static_cast<const char*>(buffer), size);
-      if (msg.count("visuals")) {
+      if (msg.count("tableRender")) {
+        constexpr int cycle = vital::WaveFrame::kWaveformSize;
+        int index = msg.at("tableRender");
+        auto* table = patch->waves.at(index)->getWavetable();
+        int request = msg.at("frame");
+        int count = request == -2 ? 32 : request == -1 ? table->numFrames() : 1;
+        std::vector<float> result(3 + count * cycle);
+        result[0] = 12347;
+        result[1] = index;
+        result[2] = request;
+        if (request == -2) {
+          // A0 at 56320 Hz gives one 2048-sample period per frame.
+          patch->save();
+          auto copy = std::make_unique<Patch>(patch->document);
+          copy->prepare(56320);
+          auto& synth = copy->engine;
+          synth.checkOversampling();
+          synth.noteOn(21, 0.85f, 0, 0);
+          for (int offset = 0; offset < count * cycle;) {
+            int n = std::min<int>(vital::kMaxBufferSize, count * cycle - offset);
+            synth.correctToTime(offset / 56320.0);
+            synth.process(n);
+            for (int i = 0; i < n; ++i) {
+              auto sample = synth.output()->buffer[i];
+              float mono = (sample[0] + sample[1]) * 0.5f;
+              result[3 + offset + i] = std::isfinite(mono) ? mono : 0.f;
+            }
+            offset += n;
+          }
+        } else {
+          for (int i = 0; i < count; ++i)
+            std::copy_n(table->getBuffer(request == -1 ? i : std::clamp(request, 0, table->numFrames()-1)),
+                        cycle, result.data() + 3 + i * cycle);
+        }
+        if (auto* view = extension<clap_host_webview_t>(CLAP_EXT_WEBVIEW))
+          view->send(host, result.data(), result.size() * sizeof(float));
+      } else if (msg.count("visuals")) {
         visuals = msg.at("visuals").get<bool>();
         if (visuals) bindMeters();
+      } else if (msg.count("analysis")) {
+        analysis = msg.at("analysis").get<bool>();
       } else if (msg.count("effectMeters")) {
         effectMeters = msg.at("effectMeters").get<bool>();
       } else if (msg.count("tuning")) {

@@ -403,7 +403,19 @@ function trace(c, points, color = "#00f9dc", baseline = 1, alpha = 0.38, clear =
     h = c.height
   if (clear) ctx.clearRect(0, 0, w, h)
   ctx.beginPath()
-  for (const [x, y] of points) ctx.lineTo(x * w, y * h)
+  if (c.classList.contains("analysis-spectrum")) {
+    // Round high-contrast turns without introducing overshoot between bins.
+    ctx.lineJoin = "round"
+    ctx.moveTo(points[0][0] * w, points[0][1] * h)
+    for (let i = 1; i < points.length - 1; i++) {
+      const [x, y] = points[i]
+      const [nextX, nextY] = points[i + 1]
+      ctx.quadraticCurveTo(x * w, y * h, (x + nextX) * w / 2, (y + nextY) * h / 2)
+    }
+    ctx.lineTo(points.at(-1)[0] * w, points.at(-1)[1] * h)
+  } else {
+    for (const [x, y] of points) ctx.lineTo(x * w, y * h)
+  }
   ctx.strokeStyle = color
   ctx.lineWidth = c.classList.contains("shelf-response") ? 5 : Math.max(2.5, w / 255)
   if (color === "#00f9dc") ctx.lineWidth = 4
@@ -868,6 +880,39 @@ function pitch(p) {
 }
 function unison(p, mini = false) {
   const c = graph(mini ? "mini-voices" : "voices", mini ? 140 : 520, mini ? 42 : 110)
+  if (!mini) {
+    // Vital distributes pairs over three separate parameter ranges.
+    const rows = [
+      ["wave_frame", "frame_spread", 256],
+      ["spectral_morph_amount", "spectral_morph_spread", 1],
+      ["distortion_amount", "distortion_spread", 1],
+    ]
+    const keys = ["unison_voices", ...rows.flatMap(([base, spread]) => [base, spread])]
+    watch(
+      keys.map((k) => p + k),
+      () => {
+        const ctx = c.getContext("2d"),
+          voices = Math.round(value(p + "unison_voices"))
+        ctx.clearRect(0, 0, c.width, c.height)
+        if (voices <= 2) return
+        const pairs = Math.ceil(voices / 2)
+        ctx.fillStyle = "#b18bff"
+        rows.forEach(([base, spread, scale], row) => {
+          for (let channel = 0; channel < 2; channel++) {
+            const read = (k) => (channel && painting ? (rightLive[p + k] ?? value(p + k)) : value(p + k))
+            for (let i = 0; i < pairs; i++) {
+              const t = (2 * i) / (pairs - 1)
+              const x = clamp((read(base) + read(spread) * t) / scale)
+              ctx.fillRect(8 + x * (c.width - 18), 10 + row * 34, 2.5, 22)
+            }
+          }
+        })
+      },
+    )
+    control(c, p + "detune_power")
+    c.title = "Table · Spectral · Distortion spreads (3 or more voices)"
+    return c
+  }
   watch(
     ["unison_voices", "unison_detune", "detune_power", "detune_range", "unison_blend"].map((k) => p + k),
     () => {
@@ -882,18 +927,13 @@ function unison(p, mini = false) {
         const t = n === 1 ? 0 : (2 * i) / (n - 1) - 1
         const spread =
           Math.abs(power) < 0.01 ? t : (Math.sign(t) * Math.expm1(Math.abs(t) * power)) / Math.expm1(power)
-        const x = (0.5 + 0.48 * spread * (mini ? Math.max(depth, n / 18) : depth)) * c.width
+        const x = (0.5 + 0.48 * spread * Math.max(depth, n / 18)) * c.width
         ctx.globalAlpha = Math.abs(t) < 0.01 ? 1 : 0.36 + 0.64 * value(p + "unison_blend")
-        ctx.fillRect(
-          x - 1,
-          mini ? 2 : ((i + 0.12) * c.height) / n,
-          mini ? 3 : 2,
-          mini ? 36 : (0.75 * c.height) / n,
-        )
+        ctx.fillRect(x - 1, 2, 3, 36)
       }
     },
   )
-  if (!mini) control(c, p + "detune_power")
+
   return c
 }
 function rail(key, label, after) {
@@ -982,6 +1022,7 @@ function voice() {
 }
 function ui() {
   return {
+    capture: library.capture,
     el,
     group,
     button,
@@ -1592,16 +1633,17 @@ function advanced() {
         knob(p + "distortion_spread", "Dist Spread"),
       ),
     )
-    controls.classList.toggle("dim", !value(p + "on"))
-    return group(
-      "adv-row",
-      column(
-        "Options",
-        toggle(p + "midi_track", "Note Track", "switch"),
-        toggle(p + "smooth_interpolation", "Hi-Res Wavetable", "switch"),
-      ),
-      controls,
+    const options = column(
+      "Options",
+      toggle(p + "midi_track", "Note Track", "switch"),
+      toggle(p + "smooth_interpolation", "Hi-Res Wavetable", "switch"),
     )
+    watch([p + "on", p + "unison_voices"], () => {
+      const off = !value(p + "on")
+      options.classList.toggle("dim", off)
+      controls.classList.toggle("dim", off || value(p + "unison_voices") <= 1)
+    })
+    return group("adv-row", options, controls)
   })
   const box = (label, ...nodes) => group("unit stack adv-section", el("b", "adv-title", label), ...nodes)
   const tuning = select(
@@ -1740,6 +1782,7 @@ function macro(index) {
   edit.setAttribute("aria-label", edit.title)
   return group("macro", dial, edit, source("macro_control_" + index, "", "macro-source"))
 }
+let analysisEnabled = false
 let effectMeters
 function render() {
   if (!patch) return
@@ -1750,6 +1793,11 @@ function render() {
   article.replaceChildren(
     ...{ Voice: voice, Effects: () => rack(ui()), Matrix: () => matrix(ui()), Advanced: advanced }[page](),
   )
+  const analyzing = !!article.querySelector(".analysis-wave")
+  if (analyzing !== analysisEnabled) {
+    analysisEnabled = analyzing
+    message({ analysis: analyzing })
+  }
   const meterRack = !!article.querySelector(".effect-meter")
   if (meterRack !== effectMeters) {
     effectMeters = meterRack
@@ -1833,16 +1881,24 @@ function keyboard() {
 keyboard()
 window.addEventListener("message", (e) => {
   if (e.source !== parent || !(e.data instanceof ArrayBuffer)) return
+  if (e.data.byteLength >= 12 && new DataView(e.data).getFloat32(0, true) === 12347) {
+    window.dispatchEvent(new CustomEvent("tableRender", { detail: new Float32Array(e.data) }))
+    return
+  }
   if (e.data.byteLength === 21 * 4 && new DataView(e.data).getFloat32(0, true) === 12346) {
     if (patch && !document.hidden) paintEffects(new Float32Array(e.data, 4))
     return
   }
-  if (e.data.byteLength === (rightRandom + 4) * 4 && new DataView(e.data).getFloat32(0, true) === 12345) {
+  if (
+    (e.data.byteLength === rightPcm * 4 || e.data.byteLength === (rightPcm + 2049) * 4) &&
+    new DataView(e.data).getFloat32(0, true) === 12345
+  ) {
     if (patch && !document.hidden) paintFrame(new Float32Array(e.data))
     return
   }
   const obj = JSON.parse(new TextDecoder().decode(e.data))
   if (library.receive(obj)) return
+  window.dispatchEvent(new CustomEvent("tableState", { detail: obj }))
   if (obj.error) return warn("Preset unchanged. " + obj.error)
   $("#notice").hidden = true
   if (obj.settings) {
@@ -1908,6 +1964,7 @@ function drawRandom(canvas) {
 }
 const rightRoutes = 640 + 2048
 const rightRandom = rightRoutes + 64
+const rightPcm = rightRandom + 4
 function updateRandom(frame, voices) {
   for (const [i, history] of randomHistory.entries()) {
     const source = "random_" + (i + 1)
@@ -2002,51 +2059,128 @@ function paintFrame(frame) {
   })
   library.draw(pcm.subarray(-256), frame[4])
   const scope = $(".analysis-wave")
-  if (scope) {
-    trace(
-      scope,
-      Array.from(pcm.subarray(-512), (v, i) => [i / 511, 0.5 - 0.75 * v]),
-      "#b38aff",
-      0.5,
-      0,
-    )
-    trace($(".analysis-spectrum"), spectrum(pcm, frame[1]), "#a988ff", 1, 0.38)
-  }
+  if (scope && frame.length > rightPcm)
+    queueAnalysis(scope, pcm, frame.subarray(rightPcm, -1), frame[1], active, frame.at(-1))
 }
 
-// Hann-windowed radix-2 FFT with a logarithmic frequency axis and 80 dB range.
-function spectrum(pcm, rate) {
-  const n = pcm.length,
-    re = new Float32Array(n),
-    im = new Float32Array(n)
-  for (let i = 0, j = 0; i < n; i++) {
-    re[j] = pcm[i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n))
-    let bit = n >> 1
-    while (j & bit) {
-      j ^= bit
-      bit >>= 1
-    }
-    j ^= bit
+// Render at most once per display refresh even when the host batches audio blocks.
+function queueAnalysis(scope, left, right, rate, active, hop) {
+  // Append before coalescing redraws. Each packet overlaps its predecessor.
+  if (!scope.audio || scope.sampleRate !== rate) {
+    scope.audio = [new Float32Array(16384), new Float32Array(16384)]
+    scope.sampleRate = rate
+    scope.levels = [new Float32Array(300), new Float32Array(300)]
+    hop = left.length
   }
-  for (let step = 1; step < n; step *= 2) {
-    for (let j = 0; j < step; j++) {
-      const a = Math.cos((Math.PI * j) / step),
-        b = -Math.sin((Math.PI * j) / step)
-      for (let i = j; i < n; i += 2 * step) {
-        const k = i + step,
-          x = a * re[k] - b * im[k],
-          y = a * im[k] + b * re[k]
-        re[k] = re[i] - x
-        im[k] = im[i] - y
-        re[i] += x
-        im[i] += y
+  for (const [ch, block] of [left, right].entries()) {
+    const history = scope.audio[ch]
+    if (!active) history.fill(0)
+    else if (hop > 0) {
+      history.copyWithin(0, hop)
+      history.set(block.subarray(-hop), history.length - hop)
+    }
+  }
+  scope.pending = { left, right, rate, active }
+  if (scope.queued) return
+  scope.queued = true
+  const draw = (now) => {
+    if (!scope.isConnected) return
+    scope.queued = false
+    const { left, right, rate, active } = scope.pending
+    const fft = $(".analysis-spectrum")
+    const dt = clamp(now - (scope.last ?? now - 17), 1, 100)
+    scope.last = now
+    // Use a shared rising edge so stereo phase differences survive alignment.
+    let start = left.length - 512
+    const trigger = left.some((v) => Math.abs(v) > 0.001) ? left : right
+    for (let i = start; i > 0; i--)
+      if (trigger[i - 1] <= 0 && trigger[i] > 0) {
+        start = i
+        break
+      }
+    const colors = ["#b68cff", "#9483ed"]
+    let remaining = false
+
+    ;[left, right].forEach((pcm, ch) => {
+      const points = Array.from(pcm.subarray(start, start + 512), (v, i) => [i / 511, 0.5 - 0.75 * v])
+      trace(scope, points, colors[ch], 0.5, 0.28, !ch)
+      const bins = spectrum(scope.audio[ch], rate, scope.levels[ch], dt, active)
+      if (bins.some((point) => point[1] < 1)) remaining = true
+      trace(fft, bins, colors[ch], 1, 0.32, !ch)
+    })
+    if (!active && remaining) {
+      scope.queued = true
+      requestAnimationFrame(draw)
+    }
+  }
+  requestAnimationFrame(draw)
+}
+
+// Vital Spectrogram (oscilloscope.cpp): half-cosine window rising toward
+// the newest samples. Reuse FFT scratch storage across channels and frames.
+const fftSize = 16384
+const fftReal = new Float32Array(fftSize),
+  fftImag = new Float32Array(fftSize)
+const taper = Float32Array.from(
+  { length: fftSize },
+  (_, i) => 0.5 - 0.5 * Math.cos((Math.PI * i) / (fftSize - 1)),
+)
+const cosines = Float32Array.from({ length: fftSize / 2 }, (_, i) => Math.cos((2 * Math.PI * i) / fftSize))
+const sines = Float32Array.from({ length: fftSize / 2 }, (_, i) => -Math.sin((2 * Math.PI * i) / fftSize))
+function spectrum(pcm, rate, levels, dt, active) {
+  const n = fftSize,
+    re = fftReal,
+    im = fftImag
+  im.fill(0)
+  if (active) {
+    for (let i = 0, j = 0; i < n; i++) {
+      re[j] = pcm[i] * taper[i]
+      let bit = n >> 1
+      while (j & bit) {
+        j ^= bit
+        bit >>= 1
+      }
+      j ^= bit
+    }
+    for (let step = 1; step < n; step *= 2) {
+      for (let j = 0; j < step; j++) {
+        const angle = j * (n / (2 * step)),
+          a = cosines[angle],
+          b = sines[angle]
+        for (let i = j; i < n; i += 2 * step) {
+          const k = i + step,
+            x = a * re[k] - b * im[k],
+            y = a * im[k] + b * re[k]
+          re[k] = re[i] - x
+          im[k] = im[i] - y
+          re[i] += x
+          im[i] += y
+        }
       }
     }
-  }
-  const points = [[0, 1]]
-  for (let i = 1; i < n / 2 && (i * rate) / n <= 20000; i++) {
-    const x = Math.log10((i * rate) / n / 20) / 3
-    points.push([x, clamp(-Math.log10((4 * Math.hypot(re[i], im[i])) / n) / 4)])
+  } else re.fill(0)
+  // Interpolate between bass bins, then retain narrow peaks at higher
+  // frequencies where several bins map to a single display interval.
+  const points = [],
+    min = 9.2,
+    octaves = Math.log2(Math.min(21000, rate / 2) / min)
+  let last = (min * n) / rate
+  const magnitude = (k) => Math.hypot(re[k], im[k])
+  for (let i = 0; i < levels.length; i++) {
+    const x = i / (levels.length - 1),
+      bin = ((min * n) / rate) * 2 ** (x * octaves)
+    const k = Math.floor(last),
+      frac = last - k
+    let peak = magnitude(k) * (1 - frac) + magnitude(k + 1) * frac
+    if (bin - last > 1) for (let j = k + 1; j < bin; j++) peak = Math.max(peak, magnitude(j))
+    last = bin
+    const amplitude = Math.max(1e-6, (2 * peak) / n),
+      previous = levels[i] || 1e-6
+    const db = 20 * Math.log10(Math.max(amplitude, previous) / 0.001) + 3 * Math.log2(bin)
+    const decay = clamp(0.008 * db, 0.06, 1)
+    levels[i] = amplitude + (previous - amplitude) * (1 - decay) ** ((dt * 60) / 1000)
+    const displayDb = 20 * Math.log10(levels[i]) + 3 * octaves * x
+    points.push([x, clamp(-displayDb / 50)])
   }
   return points
 }

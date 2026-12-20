@@ -1,4 +1,4 @@
-# Virtual 0.3.5 preview
+# Virtual 0.3.7 preview
 
 Virtual is a modified, independent GPLv3 WebCLAP instrument. No affiliation or endorsement is implied. The license and third-party notices accompany the module. Distribute the corresponding source archive with the module.
 
