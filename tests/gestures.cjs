@@ -45,7 +45,7 @@ module.exports = async (page, inner) => {
     .getByText("Custom")
     .waitFor({ state: "attached" })
   await loc(".table-name").click()
-  assert.equal(await inner.locator(".wt-name").count(), 30)
+  assert.equal(await inner.locator(".wt-name").count(), 42)
   await loc(".table-picker input").fill("prism")
   assert.equal(await inner.locator(".wt-name").count(), 1)
   await loc(".wt-star").click()

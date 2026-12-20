@@ -1,3 +1,4 @@
+// Modified for Virtual WebCLAP on 19 December 2026. See NOTICE.md.
 /* Copyright 2013-2019 Matt Tytel
  *
  * vital is free software: you can redistribute it and/or modify
@@ -102,6 +103,9 @@ namespace vital {
     Processor::setSampleRate(sample_rate);
     if (shouldUpdate())
       updateAllProcessors();
+
+    for (auto& idle_processor : idle_processors_)
+      idle_processor.second->setSampleRate(sample_rate);
 
     int num_processors = local_order_.size();
     for (int i = 0; i < num_processors; ++i)

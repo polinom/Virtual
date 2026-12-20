@@ -59,13 +59,20 @@
           <svg viewBox="0 0 24 24"><path d="M3 5h18v4H3zm0 5h18v4H3zm0 5h18v4H3z" /></svg>
         </button>
         <div id="library-menu" hidden>
-          <button id="add-files">Import presets…</button>
+          <button id="menu-browse">Browse Presets</button>
+          <button id="menu-save">Save Preset</button>
+          <button id="add-files">Open External Preset</button>
+          <button id="menu-export">Export Preset</button>
+          <button id="import-bank">Import Bank</button>
+          <button id="export-bank">Export Bank</button>
+          <hr />
           <button id="add-folder">Open preset folder…</button>
           <button id="initialize">Init preset</button>
           <button id="sync">Refresh from host</button>
         </div>
       </div>
       <input hidden id="file" type="file" multiple accept=".vital,application/json" />
+      <input hidden id="bank-file" type="file" accept=".vitalbank,.zip" />
       <input hidden id="directory" type="file" multiple webkitdirectory />
       <label class="master"
         ><span>Volume</span
@@ -107,6 +114,33 @@
         </div>
       </section>
     </section>
+    <dialog id="bank-dialog" aria-labelledby="bank-title">
+      <form id="bank-form">
+        <div class="bank-bar">
+          <strong id="bank-title">Export Bank</strong
+          ><button type="button" id="bank-close" aria-label="Close dialog">×</button>
+        </div>
+        <label id="bank-label"
+          ><span>Bank name</span><input id="bank-name" maxlength="100" required autocomplete="off"
+        /></label>
+        <section id="bank-options">
+          <div class="bank-bar">
+            <select id="bank-source" aria-label="Source bank"></select
+            ><input id="bank-search" type="search" aria-label="Find items" placeholder="Search" />
+          </div>
+          <div class="bank-bar" id="bank-types"></div>
+          <div id="bank-items"></div>
+          <div class="bank-bar">
+            <button type="button" id="bank-all">Select all shown</button
+            ><button type="button" id="bank-none">Clear shown</button><output id="bank-count"></output>
+          </div>
+        </section>
+        <div class="bank-bar">
+          <button id="bank-remove" type="button">Remove Bank</button
+          ><span id="bank-status" role="status"></span><button id="bank-submit">Export Bank</button>
+        </div>
+      </form>
+    </dialog>
     <aside></aside>
     <main>
       <article></article>

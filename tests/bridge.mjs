@@ -15,7 +15,7 @@ const data = (bytes) => JSON.parse(new TextDecoder().decode(bytes))
 const h = await load(files)
 assert(h.plugins[0].features.includes("instrument"))
 assert.deepEqual(h.statuses.at(-1).inputs, [])
-assert.equal(h.params.length, 772)
+assert.equal(h.params.length, 775)
 assert.equal(new Set(h.params.map((p) => p.id)).size, h.params.length)
 assert(h.params.every((p) => p.value >= p.min && p.value <= p.max))
 assert.equal(h.open().uri, "/index.html")
@@ -102,6 +102,21 @@ assert(Math.abs(frequency(sineOut, 48000) - 440) < 3)
 const before = rms(sineOut.slice(-4096))
 h.set(controls.macro_control_1, 0.85)
 assert(rms(h.render(8000).slice(-4096)) > before * 1.4)
+// Exercise the same live route edits used by the assignment menu.
+function levelsAfterEdit(name, value) {
+  h.send({ id: controls["modulation_1_" + name], value })
+  h.render(8192)
+  return [rms(h.left), rms(h.right)]
+}
+const [off] = levelsAfterEdit("bypass", 1)
+const [on] = levelsAfterEdit("bypass", 0)
+assert(on > off * 1.8)
+const [bipolar] = levelsAfterEdit("bipolar", 1)
+assert(bipolar > off && bipolar < on)
+const [left, right] = levelsAfterEdit("stereo", 1)
+assert(left > right * 2)
+levelsAfterEdit("stereo", 0)
+levelsAfterEdit("bipolar", 0)
 h.set(controls.macro_control_1, 0.25)
 h.process()
 h.note(69)
@@ -145,20 +160,43 @@ ns.sample = {
   length: 524288,
   samples: Buffer.alloc(1048576).toString("base64"),
 }
+ns.custom_warps = [{ name: "Ramp", num_points: 2, points: [0, 1, 1, 0], powers: [0, 0], smooth: false }]
+ns.osc_1_spectral_morph_phase = 0.25
 ns.osc_1_spectral_morph_type = 13
 ns.modulations[0] = { source: "lfo_1", destination: "osc_1_spectral_morph_phase" }
 ns.modulations[1] = { source: "macro_control_1", destination: "osc_1_level" }
 h.send(newer)
-assert.deepEqual(h.messages.at(-1).inactiveRoutes, [0])
-assert.equal(h.messages.at(-1).inactiveMorphs.osc_1_spectral_morph_type, 13)
+assert.deepEqual(h.messages.at(-1).inactiveRoutes, [])
+assert.deepEqual(h.messages.at(-1).inactiveMorphs, {})
 h.send({ export: true })
 const retained = h.messages.at(-1).settings
 assert.deepEqual(retained.sample, ns.sample)
 assert.equal(retained.osc_1_spectral_morph_type, 13)
+assert.deepEqual(retained.custom_warps[0], ns.custom_warps[0])
+assert.equal(retained.osc_1_spectral_morph_phase, 0.25)
 assert.deepEqual(retained.modulations.slice(0, 2), ns.modulations.slice(0, 2))
 h.send({ id: controls.osc_1_spectral_morph_type, value: 0 })
 h.send({ export: true })
 assert.equal(h.messages.at(-1).settings.osc_1_spectral_morph_type, 0)
+for (const mode of [12, 14]) {
+  ns.osc_1_spectral_morph_type = mode
+  h.send(newer)
+  assert.equal(h.messages.at(-1).inactiveMorphs.osc_1_spectral_morph_type, mode)
+}
+h.send({ init: true })
+h.send({ tuning: { name: "Whole tone", steps: [0, 2, 4, 6, 8, 10, 12] } })
+assert.equal(h.messages.at(-1).tuning, "Whole tone")
+h.note(66, 0.85)
+// The band-limited saw can cross zero several times per cycle.
+const wholeTone = h.render(48000)
+assert(tone(wholeTone, 523.25) > 0.1)
+assert(tone(wholeTone, 370) < 0.001)
+h.note(66)
+h.send({ tuning: null })
+assert.equal(h.messages.at(-1).tuning, "")
+ns.custom_warps = [{ num_points: -1 }]
+h.send(newer)
+assert(h.messages.at(-1).error)
 h.close()
 h.release()
 
@@ -200,7 +238,9 @@ parts.push(
 second.groups[0].components = [
   part("Line Source", { line: s.lfos[0], pull_power: 0 }, { num_points: s.lfos[0].num_points }),
 ]
-const pcm = Int16Array.from(sine, (v) => Math.round(32000 * v))
+// Eight seconds of synthetic PCM, with a frame beyond the desktop import limit.
+const pcm = new Int16Array(8 * 44100)
+for (let i = 0; i < pcm.length; ++i) pcm[i] = Math.round(32000 * sine[i % sine.length])
 third.groups[0].components = [
   part(
     "Audio File Source",
@@ -213,10 +253,20 @@ third.groups[0].components = [
     },
   ),
 ]
+const source = third.groups[0].components[0]
+source.keyframes.push({ ...source.keyframes[0], position: 256, start_position: pcm.length - 2048 })
 const multi = await load(files)
 multi.open()
 multi.send(extra)
 assert.equal(multi.messages.at(-1).name, extra.preset_name, multi.messages.at(-1).error)
+const oversized = structuredClone(extra)
+oversized.settings.wavetables[2].groups[0].components[0].audio_file = Buffer.alloc(524289 * 2).toString(
+  "base64",
+)
+multi.send(oversized)
+assert.match(multi.messages.at(-1).error, /invalid audio source/)
+multi.save()
+assert.equal(data(multi.state).settings.wavetables[2].groups[0].components[0].audio_file, source.audio_file)
 multi.note(60, 0.8)
 assert(rms(multi.render(8000)) > 0.005)
 multi.note(60)

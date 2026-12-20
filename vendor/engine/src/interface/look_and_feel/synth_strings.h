@@ -1,3 +1,4 @@
+// Modified for Virtual WebCLAP on 19 December 2026. See NOTICE.md.
 /* Copyright 2013-2019 Matt Tytel
  *
  * vital is free software: you can redistribute it and/or modify
@@ -328,5 +329,7 @@ namespace strings {
     "Phase Disperse",
     "Shepard Tone",
     "Spectral Time Skew",
+    "Data Compress (inactive)",
+    "Spectral Filter",
   };
 } // namespace strings

@@ -11,7 +11,7 @@ const char* const features[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEAT
                                CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 const clap_plugin_descriptor_t descriptor{
   CLAP_VERSION, "com.polinom.virtual", "Virtual", "polinom", "https://github.com/polinom/Virtual",
-  "", "", "0.2.0", "Spectral wavetable instrument", features
+  "", "", "0.3.5", "Spectral wavetable instrument", features
 };
 
 struct Instrument {
@@ -27,6 +27,130 @@ struct Instrument {
   std::array<float,128> trace{};
   int scopeFrames = 0;
   std::vector<clap_event_param_value_t> edits;
+
+  // One-way, opt-in metering. Resolve pointers only when the graph changes.
+  // Header, 64 route totals, 56 status values, 128 note flags, 3 wave previews, 2048 PCM samples.
+  static constexpr int pcmOffset = 640;
+  // The stereo extension contains right-channel route totals and RAND 1–4.
+  static constexpr int rightRoutes = pcmOffset + 2048;
+  static constexpr int rightRandom = rightRoutes + vital::kMaxModulationConnections;
+  std::array<float, rightRandom + vital::kNumRandomLfos> frameData{};
+  std::array<float, 2048> history{};
+  std::array<uint16_t, 128> pressed{};
+  std::array<std::array<float, 16>, 128> velocity{};
+  std::array<vital::Output*, 64> mono{}, poly{};
+  std::array<const vital::StatusOutput*, 42> status{};
+  std::array<vital::Output*, 3> cutoffBase{}, cutoffOffset{};
+  bool visuals = false, effectMeters = false, wasActive = false;
+  int cursor = 0, elapsed = 0;
+  float peak = 0;
+
+  void bindMeters() {
+    auto& engine = patch->engine;
+    const auto& m = engine.getMonoModulations();
+    const auto& p = engine.getPolyModulations();
+    // The cutoff readouts include internal key tracking even when there is
+    // no Matrix route. Read them once, without applying the offset twice.
+    for (int j = 0; j < 3; ++j) {
+      std::string key = j == 2 ? "filter_fx_cutoff" : "filter_" + std::to_string(j + 1) + "_cutoff";
+      cutoffBase[j] = m.count(key) ? m.at(key) : nullptr;
+      cutoffOffset[j] = p.count(key) ? p.at(key) : nullptr;
+    }
+    mono.fill(nullptr);
+    poly.fill(nullptr);
+    int i = 0;
+    for (const auto& route : patch->document.at("settings").at("modulations")) {
+      std::string key = route.at("destination");
+      if (m.count(key)) mono[i] = m.at(key);
+      if (p.count(key)) poly[i] = p.at(key);
+      ++i;
+    }
+    i = 0;
+    for (auto prefix : {std::string("env_"), std::string("lfo_"), std::string("random_")}) {
+      int n = prefix == "env_" ? 6 : prefix == "lfo_" ? 8 : 4;
+      for (int j = 1; j <= n; ++j) {
+        auto name = prefix + std::to_string(j);
+        status[i++] = engine.getStatusOutput(name);
+        if (n != 4) status[i++] = engine.getStatusOutput(name + "_phase");
+      }
+    }
+    status[i++] = engine.getStatusOutput("sample_phase");
+    for (auto band : {"low", "band", "high"})
+      status[i++] = engine.getStatusOutput(std::string("compressor_") + band + "_output");
+    for (int j = 1; j <= 4; ++j)
+      status[i++] = engine.getStatusOutput("chorus_delays" + std::to_string(j));
+    status[i++] = engine.getStatusOutput("flanger_delay_frequency");
+    status[i++] = engine.getStatusOutput("phaser_cutoff");
+    for (int j = 0; j < 3; ++j) engine.getWavetable(j)->request_preview = true;
+    history.fill(0);
+    cursor = elapsed = 0;
+    peak = 0;
+  }
+
+  void publish(float** out, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+      history[cursor++ & 2047] = out[0][i];
+      peak = std::max({peak, std::abs(out[0][i]), std::abs(out[1][i])});
+    }
+    cursor &= 2047;
+    elapsed += n;
+    if (elapsed < rate / 30) return;
+    elapsed %= rate / 30;
+    int voices = patch->engine.getNumActiveVoices();
+    bool active = voices || peak > 0.00001f;
+    // Modulation keeps running between notes. Only the visible effects rack
+    // needs these 20 values when the main meters have gone idle.
+    if (effectMeters) {
+      int offset = 108;
+      for (int i = 36; i < 42; ++i) {
+        const auto lanes = status[i] ? status[i]->value() : vital::poly_float(0.0f);
+        for (int ch = 0; ch < (i < 40 ? 4 : 2); ++ch)
+          frameData[offset++] = lanes[ch];
+      }
+    }
+    if (!active && !wasActive) {
+      peak = 0;
+      if (effectMeters) {
+        std::array<float,21> effects{12346.f};
+        std::copy_n(frameData.begin() + 108, 20, effects.begin() + 1);
+        if (auto* view = extension<clap_host_webview_t>(CLAP_EXT_WEBVIEW))
+          view->send(host, effects.data(), sizeof(effects));
+      }
+      return;
+    }
+    wasActive = active;
+    frameData[0] = 12345;
+    frameData[1] = rate;
+    frameData[2] = voices;
+    frameData[3] = active;
+    frameData[4] = peak;
+    for (int i = 0; i < 3; ++i)
+      frameData[5+i] = cutoffBase[i] ? cutoffBase[i]->trigger_value[0] +
+                       (voices && cutoffOffset[i] ? cutoffOffset[i]->trigger_value[0] : 0.f) : NAN;
+    peak = 0;
+    for (int i = 0; i < mono.size(); ++i) {
+      auto total = mono[i] ? mono[i]->trigger_value : vital::poly_float(NAN);
+      if (voices && poly[i]) total += poly[i]->trigger_value;
+      frameData[8+i] = total[0];
+      frameData[rightRoutes+i] = total[1];
+    }
+    auto statusValue = [this](int index, int channel) {
+      float v = status[index] ? status[index]->value()[channel] : 0.f;
+      return std::isfinite(v) && v != vital::StatusOutput::kClearValue ? v : 0.f;
+    };
+    for (int i = 0; i < 36; ++i) frameData[72+i] = statusValue(i, 0);
+    for (int i = 0; i < vital::kNumRandomLfos; ++i)
+      frameData[rightRandom+i] = statusValue(28+i, 1);
+    for (int i = 0; i < 3; ++i) {
+      auto* table = patch->engine.getWavetable(i);
+      std::copy_n(table->preview, 128, frameData.begin() + 256 + i*128);
+      table->request_preview = true;
+    }
+    for (int i = 0; i < 128; ++i) frameData[128+i] = pressed[i] != 0;
+    for (int i = 0; i < 2048; ++i) frameData[pcmOffset+i] = active ? history[(cursor+i) & 2047] : 0;
+    if (auto* view = extension<clap_host_webview_t>(CLAP_EXT_WEBVIEW))
+      view->send(host, frameData.data(), sizeof(frameData));
+  }
 
   template<class T> const T* extension(const char* name) const {
     return static_cast<const T*>(host->get_extension(host, name));
@@ -51,6 +175,10 @@ struct Instrument {
   void replace(json data, bool fromEditor = true) {
     // openDAW delivers state and webview messages between quanta. Keep the
     // previous graph intact until all validation and preparation have passed.
+    // The desktop synth reuses a single graph. Recreate its starting random
+    // streams on import so that previous presets and failed imports cannot
+    // change the next patch's sound. Each WebCLAP instance has its own Wasm.
+    vital::utils::RandomGenerator::next_seed_ = 0;
     auto next = std::make_unique<Patch>(std::move(data));
     if (rate) next->prepare(rate);
     if (next->save().size() > maxPatchBytes) throw std::invalid_argument("preset too large");
@@ -61,6 +189,8 @@ struct Instrument {
         if (patch->find(p.id)->base != p.base) report(p);
     } else edits.clear();
     patch.swap(next);
+    pressed.fill(0);
+    if (visuals) bindMeters();
     preview = -1;
     if (fromEditor) requestFlush();
   }
@@ -74,9 +204,23 @@ struct Instrument {
     } else if (h->type == CLAP_EVENT_PARAM_MOD && h->size >= sizeof(clap_event_param_mod_t)) {
       const auto& e = *reinterpret_cast<const clap_event_param_mod_t*>(h);
       if (auto* p = patch->find(e.param_id)) patch->set(*p, e.amount, true);
+    } else if (h->type == CLAP_EVENT_NOTE_EXPRESSION && h->size >= sizeof(clap_event_note_expression_t) && patch->mpe) {
+      const auto& e = *reinterpret_cast<const clap_event_note_expression_t*>(h);
+      if (e.channel < 0 || e.channel > 15 || !std::isfinite(e.value)) return;
+      float v = std::clamp(e.value, 0., 1.);
+      if (e.expression_id == CLAP_NOTE_EXPRESSION_PRESSURE) engine.setChannelAftertouch(e.channel, v, 0);
+      if (e.expression_id == CLAP_NOTE_EXPRESSION_BRIGHTNESS) engine.setChannelSlide(e.channel, v, 0);
+      if (e.expression_id == CLAP_NOTE_EXPRESSION_TUNING && patch->bend > 0)
+        engine.setPitchWheel(std::clamp(float(e.value) / patch->bend, -1.f, 1.f), e.channel);
     } else if (h->type <= CLAP_EVENT_NOTE_CHOKE && h->size >= sizeof(clap_event_note_t)) {
       const auto& e = *reinterpret_cast<const clap_event_note_t*>(h);
       if (e.key > 127 || e.channel > 15 || !std::isfinite(e.velocity)) return;
+      if (h->type == CLAP_EVENT_NOTE_ON && e.key >= 0 && e.channel >= 0) {
+        pressed[e.key] |= 1u << e.channel;
+        velocity[e.key][e.channel] = std::clamp(e.velocity, 0., 1.);
+      } else if (h->type != CLAP_EVENT_NOTE_ON)
+        for (int i = 0; i < 128; ++i)
+          if (e.key < 0 || e.key == i) pressed[i] &= e.channel < 0 ? 0 : ~(1u << e.channel);
       const float v = std::clamp(e.velocity, 0., 1.);
       if (e.key >= 0 && e.channel >= 0 && h->type == CLAP_EVENT_NOTE_ON)
         engine.noteOn(e.key, v, 0, e.channel);
@@ -140,6 +284,7 @@ struct Instrument {
       event(h);
     }
     if (frame < block->frames_count) render(out, frame, block->frames_count);
+    if (visuals) publish(out, block->frames_count);
     if (scopeFrames > 0) {
       const auto n = std::min<size_t>(trace.size(), block->frames_count);
       std::copy_n(out[0] + block->frames_count - n, n, trace.begin());
@@ -209,12 +354,27 @@ struct Instrument {
     }
     auto compatibility = json::object();
     for (const auto& entry : patch->inactiveMorphs) compatibility[entry.first] = entry.second;
-    send({{"inactiveMorphs",compatibility}, {"inactiveRoutes",patch->inactiveRoutes},
+    send({{"tuning",patch->tuning.getName()}, {"inactiveMorphs",compatibility}, {"inactiveRoutes",patch->inactiveRoutes},
           {"peaks",std::move(peaks)}, {"author",field("author")}, {"comments",field("comments")}, {"style",field("preset_style")},
           {"name",patch->document.at("preset_name")}, {"params",std::move(list)},
           {"tables",std::move(tables)}, {"lines",std::move(lines)}, {"macros",std::move(macros)},
           {"sources",sources}, {"targets",targets}, {"routes",settings.at("modulations")},
           {"sample",settings.at("sample").value("name",std::string("Sample"))}});
+  }
+
+  void replaceAndRetrigger(json doc) {
+    // Rebuilding the patch stops its voices. Retrigger held keys so each
+    // selection can be auditioned without releasing the MIDI keyboard.
+    const auto keys = pressed;
+    const int auditionKey = preview;
+    replace(std::move(doc));
+    pressed = keys;
+    for (int key = 0; key < 128; ++key)
+      if (pressed[key])
+        for (int channel = 0; channel < 16; ++channel)
+          if (pressed[key] & (1u << channel))
+            patch->engine.noteOn(key, velocity[key][channel], 0, channel);
+    if (auditionKey >= 0) audition(auditionKey);
   }
 
   void editStructure(const json& msg) {
@@ -233,18 +393,31 @@ struct Instrument {
       if (type == "sample") s["sample"] = data;
       else if (type == "table") s.at("wavetables").at(index) = data;
       else throw std::invalid_argument("unknown asset");
-      replace(std::move(doc));
+      replaceAndRetrigger(std::move(doc));
     } else if (msg.count("route")) {
       int i = msg.at("route");
       patch->save();
       auto doc = patch->document;
-      auto& slot = doc.at("settings").at("modulations").at(i);
-      if (msg.at("source") == "") slot = json::object();
+      auto& edited = doc.at("settings");
+      auto& slot = edited.at("modulations").at(i);
+      const auto prefix = "modulation_" + std::to_string(i + 1) + "_";
+      if (msg.value("stereoSplit", false)) {
+        if (slot.at("source") != "") throw std::invalid_argument("Matrix row in use");
+        slot.erase("line_mapping");
+        edited.at(prefix + "bipolar") = 1;
+        for (const auto* key : {"power", "stereo", "bypass"}) edited.at(prefix + key) = 0;
+      }
+      if (msg.at("source") == "") {
+        // A recycled row must not inherit the old assignment's bypass or shape.
+        slot = json::object();
+        for (const auto* key : {"amount", "power", "bipolar", "stereo", "bypass"})
+          edited.at(prefix + key) = 0;
+      }
       slot["source"] = msg.at("source");
       slot["destination"] = msg.at("destination");
-      if (msg.count("amount"))
-        doc.at("settings").at("modulation_" + std::to_string(i + 1) + "_amount") = msg.at("amount");
-      replace(std::move(doc));
+      if (msg.count("amount")) edited.at(prefix + "amount") = msg.at("amount");
+      if (msg.value("stereoSplit", false) || msg.at("source") == "") replaceAndRetrigger(std::move(doc));
+      else replace(std::move(doc));
     } else if (msg.count("wave")) {
       int i = msg.at("wave"), shape = msg.at("shape");
       if (shape < 0 || shape > 3) throw std::invalid_argument("unknown waveform");
@@ -294,7 +467,19 @@ struct Instrument {
   bool receive(const void* buffer, uint32_t size) {
     try {
       auto msg = parse(static_cast<const char*>(buffer), size);
-      if (msg.count("settings")) {
+      if (msg.count("visuals")) {
+        visuals = msg.at("visuals").get<bool>();
+        if (visuals) bindMeters();
+      } else if (msg.count("effectMeters")) {
+        effectMeters = msg.at("effectMeters").get<bool>();
+      } else if (msg.count("tuning")) {
+        patch->save();
+        auto doc = patch->document;
+        if (msg.at("tuning").is_null()) doc.erase("virtual_tuning");
+        else doc["virtual_tuning"] = msg.at("tuning");
+        replace(std::move(doc));
+        snapshot();
+      } else if (msg.count("settings")) {
         replace(std::move(msg));
         snapshot();
       } else if (msg.count("asset") || msg.count("wave") || msg.count("line") || msg.count("route")) {
@@ -435,7 +620,7 @@ const clap_plugin_gui_t gui{
   supported,
   [](Plugin, const char** api, bool* floating) { *api = CLAP_WINDOW_API_WEBVIEW; *floating = false; return true; },
   supported,
-  [](Plugin p) { instrument(p).audition(-1); },
+  [](Plugin p) { instrument(p).visuals = false; instrument(p).audition(-1); },
   [](Plugin, double) { return false; },
   [](Plugin p, uint32_t* w, uint32_t* h) { *w=instrument(p).width; *h=instrument(p).height; return true; },
   [](Plugin) { return true; },
@@ -446,7 +631,7 @@ const clap_plugin_gui_t gui{
   [](Plugin, const clap_window_t*) { return false; },
   [](Plugin, const char*) {},
   [](Plugin) { return true; },
-  [](Plugin p) { instrument(p).audition(-1); return true; }
+  [](Plugin p) { instrument(p).visuals = false; instrument(p).audition(-1); return true; }
 };
 
 const clap_plugin_webview_t webview{
@@ -495,6 +680,7 @@ Plugin create(const clap_plugin_factory_t*, const clap_host_t* host, const char*
     [](Plugin p) {
       auto& s = instrument(p);
       s.preview = -1;
+      s.pressed.fill(0);
       s.seconds = 0;
       s.patch->engine.allSoundsOff();
       for (auto& param : s.patch->parameters) if (param.modulation) s.patch->set(param, 0, true);

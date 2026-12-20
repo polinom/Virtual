@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sound_engine.h"
+#include "tuning.h"
 #include "synth_constants.h"
 #include "wavetable_creator.h"
 #include "line_generator.h"
@@ -24,6 +25,9 @@ struct Parameter {
 };
 
 struct Patch {
+  Tuning tuning;
+  bool mpe = false;
+  float bend = 2;
   vital::SoundEngine engine;
   std::vector<Parameter> parameters;
   std::unordered_map<uint32_t, size_t> ids;

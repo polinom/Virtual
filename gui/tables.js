@@ -1,5 +1,20 @@
-import { tables, samples, makeTable } from "./tones.js"
-let menu
+import { tables, samples, makeTable, importTable, importWav } from "./tones.js"
+let menu,
+  generation = 0
+export const local = { tables: new Map(), samples: new Map(), lfos: new Map() }
+export function localAsset(file, folder, sample) {
+  const name = file.name.replace(/\.[^.]+$/, "")
+  return {
+    name,
+    folder,
+    file,
+    async make() {
+      if (file.size > (sample ? 8 : 4) * 1024 * 1024) throw Error("File too large")
+      if (sample) return importWav(await file.arrayBuffer(), name)
+      return importTable(JSON.parse((await file.text()).replace(/\0+$/, "")), name)
+    },
+  }
+}
 export function closePicker() {
   menu?.remove()
   menu = null
@@ -16,12 +31,50 @@ document.addEventListener("keydown", (e) => {
 function chooser(ui, index, name) {
   const { el, button, group, arrows, message, warn } = ui
   const sample = index < 0,
-    entries = sample ? samples : tables
+    files = sample ? local.samples : local.tables,
+    entries = [...(sample ? samples : tables), ...files.values()]
   const label = sample ? "Sample" : "Oscillator " + (index + 1) + " waveform"
-  function load(item) {
-    message({ asset: sample ? "sample" : "table", index: Math.max(0, index), data: item.make() })
+  // Patch snapshots replace the oscillator rows but leave the picker open.
+  // Resolve the live slot on each use, including after asynchronous file reads.
+  const anchor = () => document.querySelector('.table-name[data-slot="' + index + '"]')
+  async function load(item) {
+    const request = ++generation
+    try {
+      const data = await item.make()
+      if (request === generation && anchor())
+        message({ asset: sample ? "sample" : "table", index: Math.max(0, index), data })
+    } catch (err) {
+      if (request === generation && anchor()) warn("Asset unchanged. " + err.message)
+    }
   }
-  function open() {
+  function addFiles(directory) {
+    const input = el("input")
+    input.type = "file"
+    input.multiple = true
+    input.accept = sample ? ".wav" : ".vitaltable"
+    input.webkitdirectory = directory
+    input.onchange = () => {
+      if (!anchor()) return
+      let first
+      for (const file of input.files) {
+        const path = file.webkitRelativePath || file.name
+        if (!file.name.toLowerCase().endsWith(input.accept)) continue
+        const folder = "Local · " + (path.split("/").slice(0, -1).join(" / ") || "Files")
+        const item = localAsset(file, folder, sample)
+        item.standalone = true
+        files.set("file/" + path, item)
+        first ??= item
+      }
+      if (!first) return warn("No " + input.accept + " files in selection")
+      entries.splice(0, entries.length, ...(sample ? samples : tables), ...files.values())
+      if (input.files.length === 1) {
+        closePicker()
+        load(first)
+      } else open(first.folder)
+    }
+    input.click()
+  }
+  function open(initial) {
     closePicker()
     const input = el("input"),
       folders = group("table-folders"),
@@ -31,7 +84,8 @@ function chooser(ui, index, name) {
     input.setAttribute("aria-label", "Search " + (sample ? "samples" : "wavetables"))
     const key = "com.polinom.virtual." + (sample ? "samples" : "tables")
     let favorites = new Set(),
-      folder = entries.find((e) => e.name === name)?.folder ?? "All",
+      folder =
+        typeof initial === "string" ? initial : (entries.find((e) => e.name === name)?.folder ?? "All"),
       current = name,
       matching = []
     try {
@@ -66,7 +120,7 @@ function chooser(ui, index, name) {
             () => {
               current = item.name
               load(item)
-              populate()
+              for (const row of list.children) row.classList.toggle("chosen", row.lastChild === pick)
             },
             "wt-name",
           )
@@ -105,12 +159,23 @@ function chooser(ui, index, name) {
     }
     const close = button("×", closePicker)
     close.setAttribute("aria-label", "Close selector")
-    menu = group("table-picker", group("picker-head", input, close), folders, list)
+    menu = group(
+      "table-picker",
+      group(
+        "picker-head",
+        input,
+        button("Add files", () => addFiles(false), "local-file"),
+        button("Add folder", () => addFiles(true), "local-file"),
+        close,
+      ),
+      folders,
+      list,
+    )
     menu.setAttribute("role", "dialog")
     menu.setAttribute("aria-label", label)
     document.body.append(menu)
     const z = Number(document.body.style.zoom),
-      r = center.getBoundingClientRect()
+      r = anchor().getBoundingClientRect()
     menu.style.top = Math.min(r.y / z, innerHeight / z - 344) + "px"
     menu.style.left = Math.min(r.right / z + 31, innerWidth / z - 477) + "px"
     populate()
@@ -118,6 +183,7 @@ function chooser(ui, index, name) {
     input.focus()
   }
   const center = button(name, open, "table-name")
+  center.dataset.slot = index
   center.setAttribute("aria-label", label)
   return arrows(center, (d) => {
     const j = entries.findIndex((t) => t.name === name)
@@ -156,20 +222,43 @@ export function wavePanel(ui, index) {
   }
   const view = button("", () => change(mode, (value(mode) + 2) % 3), "view-mode")
   view.title = "Change wavetable view"
-  watch([k, mode], () => {
-    const a = at(value(k))
+  let current
+  const history = []
+  c.preview = (samples) => {
+    if ((!samples || !value(p + "on")) && !current) return
+    current = samples && value(p + "on") && samples.some((v) => v !== 0) ? Array.from(samples) : null
+    if (current) {
+      history.unshift(current)
+      if (history.length > 6) history.pop()
+    } else history.length = 0
+    draw()
+  }
+  watch([k, mode], draw)
+  function draw() {
+    const a = current ?? at(value(k))
     view.textContent = ["3D", "2D", "SP"][value(mode)]
-    if (value(mode) === 1)
+    if (value(mode) === 1) {
+      c.getContext("2d").clearRect(0, 0, c.width, c.height)
+      for (const [i, row] of history.slice(1).entries())
+        trace(
+          c,
+          row.map((y, j) => [j / (row.length - 1), 0.5 - 0.25 * y]),
+          "rgba(181,148,255," + (0.35 - 0.06 * i) + ")",
+          0.5,
+          0.18,
+          false,
+        )
       trace(
         c,
         a.map((y, i) => [i / (a.length - 1), 0.5 - 0.25 * y]),
         "#ac88ff",
         0.5,
         0.63,
+        false,
       )
-    else if (value(mode) === 0) {
+    } else if (value(mode) === 0) {
       const layer = (t, active) => {
-        const data = at(t),
+        const data = active ? a : at(t),
           z = t / 256
         trace(
           c,
@@ -202,7 +291,7 @@ export function wavePanel(ui, index) {
         ctx.fillRect((h - 1) * 12, 300 - height, 9, height)
       }
     }
-  })
+  }
   const pencil = button(
     "",
     () => {

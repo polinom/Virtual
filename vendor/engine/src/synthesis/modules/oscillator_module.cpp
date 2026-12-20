@@ -1,3 +1,4 @@
+// Modified for Virtual WebCLAP on 19 December 2026. See NOTICE.md.
 /* Copyright 2013-2019 Matt Tytel
  *
  * vital is free software: you can redistribute it and/or modify
@@ -62,6 +63,7 @@ namespace vital {
     Value* spectral_morph_type = createBaseControl(prefix_ + "_spectral_morph_type");
     Output* spectral_morph_amount = createPolyModControl(prefix_ + "_spectral_morph_amount");
 
+    oscillator_->plug(createPolyModControl(prefix_ + "_spectral_morph_phase"), SynthOscillator::kSpectralMorphPhase);
     oscillator_->useInput(input(kReset), SynthOscillator::kReset);
     oscillator_->useInput(input(kRetrigger), SynthOscillator::kRetrigger);
     oscillator_->useInput(input(kActiveVoices), SynthOscillator::kActiveVoices);

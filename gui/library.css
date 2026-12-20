@@ -137,14 +137,24 @@
   right: 0;
   top: 100%;
   z-index: 20;
-  background: #161a1d;
-  border: 1px solid #474c50;
-  border-radius: 4px;
-  box-shadow: 0 10px 30px #0009;
-  padding: 4px;
-  width: 182px;
+  background: #252a2e;
+  border: 0.7px solid #606366;
+  border-radius: 7px;
+  box-shadow: 0 4px 12px #0003;
+  padding: 3px;
+  width: 152px;
+}
+#library-menu hr {
+  border: none;
+  height: 0.5px;
+  margin: 7px 6px;
+  background: #838587;
 }
 #library-menu button {
+  font-size: 9.5px;
+  color: var(--ink);
+  height: 17px;
+  padding: 0 6px;
   background: none;
   text-align: left;
   display: block;
@@ -683,4 +693,108 @@
   .studio #comments {
     font-weight: 400;
   }
+}
+
+#bank-dialog {
+  color: var(--ink);
+  background: #252a2e;
+  border: 1px solid #606366;
+  box-shadow: 0 12px 44px #0008;
+  border-radius: 7px;
+  padding: 12px;
+  width: 460px;
+  max-height: 90%;
+  font-size: 11px;
+  font-weight: 400;
+}
+#bank-dialog::backdrop {
+  background: #12161999;
+}
+#bank-form,
+#bank-options {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.bank-bar,
+#bank-label {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+#bank-title {
+  font-weight: 400;
+  text-transform: uppercase;
+  font-size: 13px;
+  flex: 1;
+}
+#bank-close {
+  font-size: 20px;
+  line-height: 16px;
+  padding: 0 3px;
+  background: transparent;
+  color: #bbb;
+}
+#bank-dialog input:not([type="checkbox"]),
+#bank-source {
+  padding: 6px 8px;
+  background: #161a1d;
+  border-radius: 5px;
+  min-width: 0;
+  border: none;
+  flex: 1;
+}
+#bank-label span {
+  width: 72px;
+  color: #bfc1c3;
+}
+#bank-types button {
+  flex: 1;
+  white-space: nowrap;
+  font-size: 10px;
+  padding: 6px 2px;
+}
+#bank-types button[aria-pressed="true"],
+#bank-submit {
+  background: #9368e7;
+  color: white;
+}
+#bank-dialog button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+#bank-items {
+  height: 220px;
+  border-radius: 5px;
+  background: var(--well);
+  overflow: auto;
+  padding: 4px;
+}
+#bank-items label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  padding: 3px 4px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+#bank-items label:hover {
+  background: #383c42;
+}
+#bank-items input {
+  margin: 1px;
+  flex-shrink: 0;
+}
+#bank-count {
+  margin-left: auto;
+  color: #c7aaff;
+}
+#bank-status {
+  flex: 1;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+#bank-remove {
+  color: #ffb1a7;
 }

@@ -30,6 +30,10 @@ const effects = [
     "M6 11H26V31H6Z M16 1H36V21H16Z M6 11L16 1 M26 11L36 1 M6 31L16 21 M26 31L36 21",
   ],
 ]
+export function effectColor(destination) {
+  return effects.find(([key]) => destination.startsWith(key + "_"))?.[2]
+}
+
 function order(code) {
   const ids = effects.map((_, i) => i)
   for (let n = ids.length; n > 0; n--) {
@@ -41,6 +45,93 @@ function order(code) {
 function encode(ids) {
   return ids.reduce((n, id, i) => n * (i + 1) + ids.slice(0, i).filter((a) => a > id).length, 0)
 }
+// Plot the same 8..137 MIDI frequency axis and -30..20 dB scale as the
+// desktop response graphs. The engine supplies each channel's moving center.
+const hz = (midi) => 440 * 2 ** ((midi - 69) / 12)
+const spectrum = Float64Array.from({ length: 601 }, (_, i) => hz(8 + (129 * i) / 600))
+function responseHeight(real, imag) {
+  return 0.4 - 0.2 * Math.log10(Math.max(1e-4, real * real + imag * imag))
+}
+function flangerHeight(ratio, feedback, mix, i) {
+  // Once the comb teeth are too close to resolve, show both extrema.
+  const cosine = ratio < 6 ? Math.cos(2 * Math.PI * ratio) : i % 8 < 4 ? 1 : -1
+  const a = 1 - feedback * cosine
+  const b = feedback * Math.sqrt(1 - cosine * cosine)
+  const gain = (mix * (1 - 0.5 * Math.abs(feedback))) / (a * a + b * b)
+  return responseHeight(1 - mix + a * gain, b * gain)
+}
+function phaserHeight(ratio, feedback, mix, blend) {
+  // Interpolate the 4, 8 and 12 pole all-pass chains in the complex plane.
+  const angle = -8 * Math.atan(ratio)
+  const low = Math.max(0, 1 - blend),
+    high = Math.max(0, blend - 1),
+    mid = 1 - low - high
+  const x = low * Math.cos(angle) + mid * Math.cos(angle * 2) + high * Math.cos(angle * 3)
+  const y = low * Math.sin(angle) + mid * Math.sin(angle * 2) + high * Math.sin(angle * 3)
+  // One low pass and one high pass in the feedback path.
+  const a = ratio * 0.05,
+    b = ratio * 20
+  const scale = (feedback * b) / ((1 + a * a) * (1 + b * b))
+  const u = (a + b) * scale,
+    v = (1 - a * b) * scale
+  const re = 1 - (x * u - y * v),
+    im = -(x * v + y * u)
+  const gain = (0.5 * mix) / Math.max(1e-8, re * re + im * im)
+  return responseHeight(1 - 0.5 * mix + gain * (x * re + y * im), gain * (y * re - x * im))
+}
+function stereoResponse(ui, key, color) {
+  const { graph, value, watch, xy, clamp } = ui
+  const p = key + "_",
+    phaser = key === "phaser",
+    start = phaser ? 18 : 16
+  const c = graph("effect-meter " + key + "-response", 600, 360)
+  const ctx = c.getContext("2d")
+  const fill = ctx.createLinearGradient(0, 0, 0, c.height)
+  fill.addColorStop(0, phaser ? "#48bdec" : "#ffdc5b")
+  fill.addColorStop(1, phaser ? "#268dc8" : "#d9af39")
+  c.title = "Drag horizontally for Center and vertically for Feedback"
+  xy(c, p + "center", p + "feedback")
+  c.paintEffect = (meters) => {
+    const mix = value(p + "dry_wet"),
+      fb = value(p + "feedback")
+    const resonance = clamp(Math.sign(fb) * Math.sqrt(Math.abs(fb)), -0.99, 0.99)
+    const blend = phaser ? value(p + "blend") : 0
+    ctx.clearRect(0, 0, c.width, c.height)
+    ctx.lineWidth = 4
+    ctx.lineJoin = "round"
+    for (let channel = 1; channel >= 0; --channel) {
+      const live = meters?.[start + channel]
+      const center =
+        Number.isFinite(live) && live > (phaser ? -128 : 0)
+          ? phaser
+            ? hz(live)
+            : live
+          : hz(value(p + "center"))
+      ctx.beginPath()
+      for (let i = 0; i < spectrum.length; i++) {
+        const ratio = spectrum[i] / center
+        const h = phaser ? phaserHeight(ratio, fb, mix, blend) : flangerHeight(ratio, resonance, mix, i)
+        ctx.lineTo(i, h * c.height)
+      }
+      ctx.strokeStyle = phaser ? "#3dc6fb" : "#ffda4c"
+      ctx.globalAlpha = channel ? 0.76 : 1
+      ctx.stroke()
+      ctx.lineTo(c.width, c.height)
+      ctx.lineTo(0, c.height)
+      ctx.fillStyle = fill
+      ctx.globalAlpha = channel ? 0.34 : 0.43
+      ctx.fill()
+    }
+    ctx.globalAlpha = 1
+  }
+  watch(
+    ["center", "feedback", "dry_wet", ...(phaser ? ["blend"] : [])].map((k) => p + k),
+    () => c.paintEffect(),
+  )
+  return c
+}
+
+let reverbBand = "low"
 let band = "low",
   scroll = 0
 export function rack(ui) {
@@ -103,22 +194,36 @@ export function rack(ui) {
       return c
     }
     if (key === "chorus") {
-      const bar = graph()
+      const bar = graph("chorus-bars effect-meter")
+      bar.paintEffect = (meters) => {
+        const ctx = bar.getContext("2d")
+        const pairs = value(p + "voices")
+        const first = 2 ** value(p + "delay_1"),
+          second = 2 ** value(p + "delay_2")
+        ctx.clearRect(0, 0, bar.width, bar.height)
+        for (let i = 0; i < 4 * pairs; i++) {
+          // Each SIMD group carries two stereo pairs in L R L R order.
+          const f = meters?.[i],
+            pair = i >> 2
+          const t = pair / Math.max(1, pairs - 1)
+          const phase = (i % 4) / 4 + pair / (4 * pairs)
+          const delay =
+            f > 0
+              ? 1 / f
+              : (i % 4 < 2 ? first : second) * (1 - t) +
+                ((first + second) * t) / 2 +
+                0.03 * value(p + "mod_depth") * (1 + 0.5 * Math.sin(2 * Math.PI * phase))
+          ctx.fillStyle = i % 2 ? "#9273df" : color
+          ctx.globalAlpha = 0.44
+          ctx.beginPath()
+          ctx.roundRect((bar.width * delay) / 0.07 - 10, 55, 20, 110, 6)
+          ctx.fill()
+        }
+        ctx.globalAlpha = 1
+      }
       watch(
         ["voices", "delay_1", "delay_2", "mod_depth"].map((k) => p + k),
-        () => {
-          const ctx = bar.getContext("2d")
-          ctx.clearRect(0, 0, 600, 220)
-          ctx.fillStyle = color
-          ctx.globalAlpha = 0.45
-          for (let i = 0; i < 2 ** value(p + "voices"); i++)
-            ctx.fillRect(
-              580 * norm(p + "delay_" + (1 + (i % 2))) + 42 * Math.sin(i) * value(p + "mod_depth"),
-              55,
-              13,
-              110,
-            )
-        },
+        () => bar.paintEffect(),
       )
       card.append(
         stack(
@@ -127,7 +232,10 @@ export function rack(ui) {
         ),
         stack(
           bar,
-          plot(["cutoff", "spread"], (x, a, b) => 0.24 + Math.max(0, Math.abs(x - a) - b * 0.55) * 3),
+          plot(
+            ["cutoff", "spread"],
+            (x, a, b) => 0.24 + Math.log1p(Math.exp(24 * (Math.abs(x - a) - b * 0.72))) * 0.17,
+          ),
         ),
         stack(
           row(dial("feedback", "Feedback"), mix()),
@@ -294,58 +402,148 @@ export function rack(ui) {
         chart,
       )
     } else if (key === "filter_fx") {
-      card.append(
-        stack(filterModel(p), row(dial("drive", "Drive"), mix(), dial("keytrack", "Key Trk"))),
-        response(p),
-      )
+      card.append(stack(filterModel(p), row(...ui.filterKnobs(p))), response(p))
     } else if (key === "delay") {
+      const repeats = graph("repeats")
+      const style = menu("Mode", "style", ["Mono", "Stereo", "Ping Pong", "Mid Ping Pong"])
+      style.querySelector("select").addEventListener("change", refresh)
+      const time = (prefix) => {
+        const sync = value(prefix + "sync")
+        return sync
+          ? 2 ** (8 - value(prefix + "tempo")) * (sync === 2 ? 1.5 : sync === 3 ? 2 / 3 : 1)
+          : 2 ** (1 - value(prefix + "frequency"))
+      }
+      watch(
+        [
+          "feedback",
+          "dry_wet",
+          "style",
+          "tempo",
+          "sync",
+          "frequency",
+          "aux_tempo",
+          "aux_frequency",
+          "aux_sync",
+        ].map((k) => p + k),
+        () => {
+          const ctx = repeats.getContext("2d"),
+            mode = value(p + "style")
+          ctx.clearRect(0, 0, 600, 220)
+          ctx.fillStyle = color
+          for (let side = 0; side <= (mode ? 1 : 0); side++) {
+            const dx = clamp(time(side ? p + "aux_" : p) * 40, 7, 600)
+            for (let j = 0; j < 90 && j * dx < 600; j++) {
+              const h =
+                96 * (j === 0 ? 1 : Math.abs(value(p + "feedback")) ** j * Math.sqrt(norm(p + "dry_wet")))
+              if (h < 0.7) break
+              const bottom = mode >= 2 ? (side + j) % 2 : side
+              ctx.fillRect(
+                j * dx,
+                mode ? (bottom ? 110 : 110 - h) : 110 - h,
+                Math.min(10, dx * 0.56),
+                mode ? h : 2 * h,
+              )
+            }
+          }
+        },
+      )
       card.append(
+        stack(value(p + "style") ? row(rate(p), rate(p + "aux_")) : rate(p), style),
         stack(
-          row(
-            menu("Mode", "style", ["Mono", "Stereo", "Ping Pong", "Mid Ping Pong"]),
-            rate(p),
-            rate(p + "aux_"),
+          repeats,
+          plot(
+            ["filter_cutoff", "filter_spread"],
+            (x, a, b) => 0.24 + Math.log1p(Math.exp(24 * (Math.abs(x - a) - 0.48 * b))) * 0.17,
           ),
-          row(dial("feedback", "Feedback"), mix()),
         ),
         stack(
-          plot(
-            ["feedback", "dry_wet"],
-            (x, a, b) => 1 - b * a ** (x * 8) * Math.max(0, 1 - ((x * 9) % 1) * 18),
-          ),
+          row(dial("feedback", "Feedback"), mix()),
           row(dial("filter_cutoff", "Cutoff"), dial("filter_spread", "Spread")),
         ),
       )
     } else if (key === "reverb") {
-      card.append(
-        stack(
-          row(dial("size", "Size"), dial("decay_time", "Time"), dial("delay", "Delay")),
-          row(dial("chorus_frequency", "Rate"), dial("chorus_amount", "Depth"), mix()),
-        ),
-        stack(
-          row(dial("pre_low_cutoff", "Low Cut"), dial("pre_high_cutoff", "High Cut")),
-          row(
-            dial("low_shelf_cutoff", "Low"),
-            dial("low_shelf_gain", "Gain"),
-            dial("high_shelf_cutoff", "High"),
-            dial("high_shelf_gain", "Gain"),
-          ),
-        ),
+      const bands = ["low", "high"]
+      const canvas = graph("shelf-response", 400, 400)
+      const chart = group("chart eq-curve reverb-eq", canvas)
+      const tabs = group("inline shelf-tabs")
+      const knobs = group("shelf-controls")
+      const selectBand = (name) => {
+        reverbBand = name
+        for (const node of card.querySelectorAll("[data-shelf]")) {
+          const selected = node.dataset.shelf === name
+          if (node.matches(".point")) node.classList.toggle("solid", selected)
+          else if (node.matches(".band")) {
+            node.classList.toggle("active", selected)
+            node.setAttribute("aria-pressed", selected)
+          } else node.hidden = !selected
+        }
+      }
+      const shelves = bands.map((name) => {
+        const cutoff = name + "_shelf_cutoff",
+          gain = name + "_shelf_gain"
+        const tab = button(name, () => selectBand(name), "band")
+        const point = el("i", "point")
+        const controls = stack(dial(cutoff, "Cutoff"), dial(gain, "Gain"))
+        for (const node of [tab, point, controls]) node.dataset.shelf = name
+        tabs.append(tab)
+        chart.append(point)
+        knobs.append(controls)
+        point.title = name + " shelf · drag for cutoff and gain"
+        drag(point, (e) => {
+          selectBand(name)
+          const rect = chart.getBoundingClientRect()
+          const initialX = norm(p + cutoff),
+            initialY = norm(p + gain)
+          return {
+            move: (m) => {
+              ui.setNorm(p + cutoff, initialX + (m.clientX - e.clientX) / rect.width)
+              ui.setNorm(p + gain, initialY + (1.8 * (e.clientY - m.clientY)) / rect.height)
+            },
+          }
+        })
+        return { point, cutoff: p + cutoff, gain: p + gain }
+      })
+      chart.append(tabs)
+      watch(
+        shelves.flatMap((s) => [s.cutoff, s.gain]),
+        () => {
+          const [low, high] = shelves.map(({ point, cutoff, gain }) => {
+            point.style.left = "clamp(7px, " + 100 * norm(cutoff) + "%, calc(100% - 7px))"
+            point.style.top = (100 * (1.4 - norm(gain))) / 1.8 + "%"
+            return { x: norm(cutoff), power: 10 ** (value(gain) / 10) }
+          })
+          trace(
+            canvas,
+            range(201).map((i) => {
+              const x = i / 200
+              const a = 2 ** (((x - low.x) * 128) / 6),
+                b = 2 ** (((high.x - x) * 128) / 6)
+              const db = 10 * Math.log10((((a + low.power) / (1 + a)) * (b + high.power)) / (1 + b))
+              return [x, (2.4 - db) / 10.8]
+            }),
+            color,
+            0,
+            0.5,
+          )
+        },
       )
-    } else {
       card.append(
+        stack(dial("pre_low_cutoff", "Low Cut"), dial("pre_high_cutoff", "High Cut")),
+        chart,
+        knobs,
+        stack(dial("chorus_amount", "Chor Amt"), dial("chorus_frequency", "Chor Freq")),
+        stack(dial("delay", "Delay"), dial("size", "Size")),
+        stack(mix(), dial("decay_time", "Time")),
+      )
+      selectBand(reverbBand)
+    } else {
+      const display = stereoResponse(ui, key, color)
+      card.append(
+        stack(rate(p), dial("phase_offset", "Offset")),
+        key === "phaser" ? group("phase-display", ui.slider(p + "blend"), display) : display,
         stack(
-          row(rate(p), dial("feedback", "Feedback"), mix()),
-          row(
-            dial("center", "Center"),
-            dial("mod_depth", "Depth"),
-            dial("phase_offset", "Stereo"),
-            ...(key === "phaser" ? [dial("blend", "Blend")] : []),
-          ),
-        ),
-        plot(
-          ["center", "feedback", "mod_depth"],
-          (t, a, b, d) => 0.48 + 0.35 * b * Math.sin((t - a) * (12 + 35 * d)),
+          row(dial("feedback", "Feedback"), mix()),
+          row(dial("center", "Center"), dial("mod_depth", "Depth")),
         ),
       )
     }

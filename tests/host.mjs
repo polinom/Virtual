@@ -9,7 +9,7 @@ export async function load(files, sampleRate = 48000, state, onGui = () => {}) {
   const bridges = new WclapBridges(memory, sampleRate, {
     loadBundle: async () => ({ files }),
     sendGui(uuid, data) {
-      host.messages.push(JSON.parse(new TextDecoder().decode(data)))
+      if (new Uint8Array(data)[0] === 123) host.messages.push(JSON.parse(new TextDecoder().decode(data)))
       onGui(data)
     },
     sendState(uuid, data) {

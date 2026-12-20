@@ -22,8 +22,8 @@ function play() {
   assert(signal.some((v) => Math.abs(v) > 0.0001))
   return signal
 }
-assert.equal(tables.length, 30)
-assert.equal(samples.length, 6)
+assert.equal(tables.length, 42)
+assert.equal(samples.length, 18)
 for (const table of tables) {
   const data = table.make()
   const state = send({ asset: "table", index: 0, data })
@@ -51,5 +51,77 @@ for (const name of fx) {
   play()
   assert.equal(send({ capture: true }).captured.settings[name + "_on"], 1)
 }
-console.log("PASS: rendered 30 original tables, 6 samples and all nine effect switches")
+console.log("PASS: rendered 42 original tables, 18 samples and all nine effect switches")
+// Compare a held note well after cutoff smoothing, with phases fixed.
+const rms = (a) => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length)
+for (const [asset, bank] of [
+  ["table", tables],
+  ["sample", samples],
+]) {
+  send({ init: true })
+  set("osc_1_on", +(asset === "table"))
+  set("osc_1_random_phase", 0)
+  set("sample_on", +(asset === "sample"))
+  set("sample_random_phase", 0)
+  h.note(57, 0.8)
+  h.process()
+  let previous
+  for (const item of bank.slice(0, 3)) {
+    send({ asset, index: 0, data: item.make() })
+    const signal = h.render(8192)
+    assert(rms(signal) > 0.0001, item.name + " should sound while holding a key")
+    if (previous) assert(rms(signal.map((x, i) => x - previous[i])) > 0.0001)
+    previous = signal
+  }
+  h.note(57)
+  h.render(48000)
+  assert(rms(h.left) < 0.00001, "Stuck note after browsing " + asset)
+}
+console.log("PASS: held notes retrigger and release across three table and sample changes")
+for (const filter of [1, 2]) {
+  const p = "filter_" + filter + "_"
+  function sound(track, cut = 60, split = 0, formant = false, note = 72) {
+    send({
+      synth_version: "1.0.7",
+      settings: {
+        osc_1_destination: filter - 1,
+        osc_1_random_phase: 0,
+        [p + "on"]: 1,
+        [p + "cutoff"]: cut,
+        [p + "keytrack"]: track,
+        [p + "model"]: formant ? 5 : 0,
+      },
+    })
+    if (split) {
+      const destination = p + (formant ? "formant_transpose" : "cutoff")
+      send({ route: 0, source: "stereo", destination, amount: split, stereoSplit: true })
+      const saved = send({ capture: true }).captured
+      assert.equal(saved.settings.modulation_1_bipolar, 1)
+      send(saved)
+    }
+    h.note(note, 0.85)
+    h.render(24576)
+    const result = [rms(h.left), rms(h.right)]
+    h.note(note)
+    h.process()
+    return result
+  }
+  const [fixed, right] = sound(0)
+  assert(Math.abs(fixed - right) < 1e-6)
+  for (const sign of [-1, 1]) {
+    const [tracked] = sound(sign)
+    const [expected] = sound(0, 60 + 12 * sign)
+    assert(Math.abs(tracked - expected) < 0.0001)
+    assert((tracked - fixed) * sign > 0.001)
+    assert(Math.abs(sound(sign, 60, 0, false, 60)[0] - sound(0, 60, 0, false, 60)[0]) < 0.0001)
+  }
+  for (const formant of [false, true]) {
+    const depth = formant ? 1 : 0.1875
+    const [l, r] = sound(0, 60, depth, formant)
+    const [reverseL, reverseR] = sound(0, 60, -depth, formant)
+    assert(Math.abs(l - r) > 0.001)
+    assert(Math.abs(l - reverseR) < 0.0001 && Math.abs(r - reverseL) < 0.0001)
+  }
+}
+console.log("PASS: tracking at middle C and one octave above, stereo reversals after reload on both filters")
 h.release()

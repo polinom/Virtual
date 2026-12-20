@@ -1,3 +1,4 @@
+// Modified for Virtual WebCLAP on 19 December 2026. See NOTICE.md.
 /* Copyright 2013-2019 Matt Tytel
  *
  * vital is free software: you can redistribute it and/or modify
@@ -22,6 +23,7 @@
 #include "futils.h"
 #include "utils.h"
 #include "wave_frame.h"
+#include "line_generator.h"
 
 namespace vital {
 
@@ -50,6 +52,10 @@ namespace vital {
       static constexpr const mono_float* null_waveform() { return kZeroWaveform; }
 
       Wavetable(int max_frames);
+      LineGenerator spectral_filter;
+      // Snapshot one rendered cycle for the WebCLAP view on request.
+      bool request_preview = false;
+      float preview[128]{};
 
       void loadDefaultWavetable();
       void setNumFrames(int num_frames);

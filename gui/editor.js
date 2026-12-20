@@ -1,4 +1,5 @@
-import { wavePanel, samplePanel, closePicker } from "./tables.js"
+import { wavePanel, samplePanel, closePicker, local } from "./tables.js"
+import { createAssignments } from "./assignments.js"
 import { rack, matrix } from "./rack.js"
 import { createLibrary } from "./library.js"
 
@@ -82,14 +83,57 @@ function watch(keys, fn) {
   }
   fn()
 }
-const value = (k) => params[k].v
+let live = {},
+  rightLive = {},
+  painting = false,
+  hertz = false,
+  showParams = false
+const value = (k) => (painting ? live[k] : undefined) ?? params[k].v
 const clamp = (x, min = 0, max = 1) => Math.max(min, Math.min(max, x))
 const norm = (k) => (value(k) - params[k].min) / (params[k].max - params[k].min)
 const setNorm = (k, n) => change(k, params[k].min + n * (params[k].max - params[k].min))
+const filterPercent = (k) => /^filter_(1|2|fx)_(keytrack|formant_spread)$/.test(k)
+// Keep typed values in the same units as the effect knob readout.
+const scaled = (factor, unit) => ({ unit, display: (v) => v * factor, raw: (v) => v / factor })
+const exponential = (factor, unit) => ({
+  unit,
+  display: (v) => factor * 2 ** v,
+  raw: (v) => Math.log2(v / factor),
+})
+const milliseconds = exponential(1000, " ms")
+const angle = scaled(360, "°")
+const percent = scaled(100, "%")
+const effectUnits = {
+  reverb_decay_time: exponential(1, " s"),
+  reverb_chorus_frequency: exponential(1, " Hz"),
+  reverb_chorus_amount: { unit: "%", display: (v) => 100 * v * v, raw: (v) => Math.sqrt(v / 100) },
+  reverb_size: percent,
+  reverb_delay: scaled(1000, " ms"),
+  reverb_dry_wet: percent,
+  flanger_phase_offset: angle,
+  phaser_phase_offset: angle,
+  flanger_dry_wet: scaled(200, "%"),
+  flanger_feedback: percent,
+  flanger_mod_depth: percent,
+  phaser_dry_wet: percent,
+  phaser_feedback: percent,
+  chorus_feedback: percent,
+  chorus_dry_wet: percent,
+  chorus_mod_depth: percent,
+  chorus_delay_1: milliseconds,
+  chorus_delay_2: milliseconds,
+}
 function format(k, v) {
+  const units = effectUnits[k]
+  if (units) return +units.display(v).toFixed(3) + units.unit
+  if (/^reverb_.*_gain$/.test(k)) return +v.toFixed(2) + " dB"
+  if (filterPercent(k)) return +(v * 100).toFixed(1) + "%"
+  if (hertz && k.endsWith("_cutoff")) return +(440 * 2 ** ((v - 69) / 12)).toFixed(1) + " Hz"
+  if (k === "voice_tune") return +(v * 100).toFixed(3) + " c"
+  if (k.endsWith("_detune_range")) return v.toFixed(3)
   if (k.endsWith("_tempo")) return tempo[v]
   if (k.endsWith("_frequency")) return +(2 ** v).toFixed(3) + " Hz"
-  if (k.endsWith("_voices")) return k === "chorus_voices" ? 2 ** v : v + "v"
+  if (k.endsWith("_voices")) return k === "chorus_voices" ? 4 * v : v + "v"
   if (k.endsWith("_unison_detune")) return +(v * v).toFixed(1) + "%"
   if (k.endsWith("_random_phase")) return Math.round(v * 100) + "%"
   if (k.endsWith("_phase") && k.startsWith("osc")) return Math.round(v * 360)
@@ -135,7 +179,9 @@ function enter(node, k) {
     z = Number(document.body.style.zoom)
   field.type = "number"
   field.step = "any"
-  field.value = +p.v.toFixed(6)
+  const scale = filterPercent(k) ? 100 : 1
+  const units = effectUnits[k]
+  field.value = +(units ? units.display(p.v) : p.v * scale).toFixed(6)
   field.style.left = clamp((r.x + r.width / 2) / z, 50, innerWidth / z - 50) + "px"
   field.style.top = r.top / z + "px"
   field.setAttribute("aria-label", "Enter " + p.name)
@@ -145,10 +191,36 @@ function enter(node, k) {
     if (e.key === "Enter") field.blur()
   }
   field.onblur = () => {
-    if (field.isConnected) change(k, field.valueAsNumber)
+    if (field.isConnected) change(k, units ? units.raw(field.valueAsNumber) : field.valueAsNumber / scale)
     field.remove()
   }
   field.select()
+}
+// The handle marks the editable value. Only the arc outside it moves.
+// Where both channels travel over the same part of the arc, draw it once.
+function knobMeter(node, k, base) {
+  const { min, max } = params[k]
+  if (live[k] === undefined) {
+    node.style.removeProperty("--meter")
+    return
+  }
+  const left = clamp((live[k] - min) / (max - min)),
+    right = clamp(((rightLive[k] ?? live[k]) - min) / (max - min))
+  const stops = []
+  const add = (color, a, b) => {
+    if (b > a) stops.push(color + " " + 270 * a + "deg " + 270 * b + "deg")
+  }
+  const low = Math.min(left, right),
+    high = Math.max(left, right)
+  const first = left < right ? "#1de952" : "#1dc2e9",
+    last = left < right ? "#1dc2e9" : "#1de952"
+  add("transparent", 0, Math.min(low, base))
+  add("#1de9b6", base, low)
+  add(first, low, Math.min(base, high))
+  add(last, Math.max(base, low), high)
+  add("#1de9b6", high, base)
+  add("transparent", Math.max(high, base), 360 / 270)
+  node.style.setProperty("--meter", "conic-gradient(from 225deg," + stops.join(",") + ")")
 }
 function control(node, k, axis = "dial", draw = () => {}) {
   const p = params[k]
@@ -159,14 +231,19 @@ function control(node, k, axis = "dial", draw = () => {}) {
   node.setAttribute("aria-valuemin", p.min)
   node.setAttribute("aria-valuemax", p.max)
   node.setAttribute("aria-orientation", axis === "x" ? "horizontal" : "vertical")
+  const rotary = node.classList.contains("knob")
   watch([k], () => {
-    const f = norm(k)
+    const f = rotary ? (p.v - p.min) / (p.max - p.min) : norm(k)
+    if (rotary) {
+      knobMeter(node, k, f)
+      if (painting) return
+    }
     node.setAttribute("aria-valuenow", p.v)
     node.setAttribute("aria-valuetext", format(k, p.v))
     node.style.setProperty("--wheel", f)
     node.style.setProperty("--fill", 270 * f + "deg")
     node.style.setProperty("--base", p.min < 0 && p.max === -p.min ? "135deg" : "0deg")
-    draw(p.v)
+    draw(value(k))
   })
   const transpose = k.endsWith("_transpose")
   const show = () => tip(node, format(k, p.v))
@@ -239,7 +316,7 @@ function control(node, k, axis = "dial", draw = () => {}) {
   return node
 }
 function knob(k, label = "") {
-  const node = group("knob", el("div", "face"))
+  const node = group("knob", group("face", el("i", "mod-arc")))
   if (label) node.append(el("span", "", label))
   return control(node, k)
 }
@@ -271,6 +348,7 @@ function choice(k, values, after) {
     change(k, i)
     after?.()
   })
+  if (k.endsWith("spectral_morph_type")) node.options[12].disabled = true
   if (unsupported) {
     const option = new Option("Inactive " + unsupported, "inactive")
     option.disabled = true
@@ -293,7 +371,9 @@ function arrows(center, step) {
 }
 function cycle(k, options, after) {
   return arrows(choice(k, options, after), (d) => {
-    change(k, (value(k) + d + options.length) % options.length)
+    let next = (value(k) + d + options.length) % options.length
+    if (k.endsWith("spectral_morph_type") && next === 12) next += d
+    change(k, next)
     after?.()
   })
 }
@@ -325,7 +405,7 @@ function trace(c, points, color = "#00f9dc", baseline = 1, alpha = 0.38, clear =
   ctx.beginPath()
   for (const [x, y] of points) ctx.lineTo(x * w, y * h)
   ctx.strokeStyle = color
-  ctx.lineWidth = Math.max(2.5, w / 255)
+  ctx.lineWidth = c.classList.contains("shelf-response") ? 5 : Math.max(2.5, w / 255)
   if (color === "#00f9dc") ctx.lineWidth = 4
   ctx.stroke()
   if (alpha) {
@@ -390,9 +470,9 @@ const styles = models.map(
         "Low High Comb",
         "Low High Flange+",
         "Low High Flange-",
-        "Band Spread Comb",
-        "Band Spread Flange+",
-        "Band Spread Flange-",
+        "Spread Comb",
+        "Spread Flange+",
+        "Spread Flange-",
       ],
       ["Positive", "Negative"],
     ][Math.max(0, i - 3)],
@@ -406,46 +486,286 @@ function filterModel(p) {
     change(p + "style", style)
     render()
   }
-  return arrows(
-    select(
-      "Filter " + p.split("_")[1] + " model",
-      opts.map((o) => o[0]),
-      index,
-      pick,
-    ),
-    (d) => pick(index + d),
+  const title = button(
+    opts[index]?.[0] ?? "Choose filter",
+    () => {
+      const left = group(""),
+        right = group(""),
+        menu = group("filter-picker", left, right)
+      const show = (i) => {
+        for (const [j, b] of Array.from(left.children).entries()) b.setAttribute("aria-pressed", j === i)
+        right.replaceChildren(
+          ...styles[i].map((label, j) => {
+            const b = button(label, () => pick(opts.findIndex(([, m, t]) => m === i && t === j)))
+            b.setAttribute("aria-pressed", value(p + "model") === i && value(p + "style") === j)
+            return b
+          }),
+        )
+      }
+      models.forEach((label, i) => {
+        const b = button(label, () => show(i))
+        b.onpointerenter = b.onfocus = () => show(i)
+        left.append(b)
+      })
+      show(value(p + "model"))
+      showPopup(title, menu, true)
+    },
+    "filter-name",
   )
+  if (title.textContent.length > 20) title.style.fontSize = "9px"
+  title.setAttribute("aria-label", "Filter " + p.split("_")[1] + " model")
+  return arrows(title, (d) => pick(index + d))
 }
-function response(p) {
-  const c = graph("response")
-  const formant = params[p + "model"] && value(p + "model") === 5
-  const x = p + (formant ? "formant_x" : "cutoff"),
-    y = p + (formant ? "formant_y" : "resonance")
-  xy(c, x, y)
-  watch([x, y, p + "blend", p + "style", p + "model", p + "mix"], () => {
-    const a = norm(x),
-      b = norm(y),
-      blend = value(p + "blend"),
-      slope = params[p + "style"]?.v === 1 ? 5 : 3
-    trace(
-      c,
-      range(201).map((i) => {
-        const t = i / 200,
-          d = t - a
-        const high = clamp(0.52 - slope * Math.min(0, d)),
-          low = clamp(0.52 + slope * Math.max(0, d)),
-          band = clamp(0.52 + Math.abs(d) * slope)
-        const mix = blend < 1 ? low * (1 - blend) + band * blend : high * (blend - 1) + band * (2 - blend)
-        return [t, clamp(mix - b * 0.3 * Math.exp(-((d / 0.06) ** 2)), 0.02, 1.15)]
-      }),
-      p === "distortion_filter_" ? "#ff4652" : "#ffac35",
-      1,
-      0.48,
-    )
+// A bipolar Stereo source produces +0.5 on the left and -0.5 on the right.
+// Use an ordinary Matrix row so the split survives export to desktop Vital.
+function stereoSplit(p, formant) {
+  const destination = p + (formant ? "formant_transpose" : "cutoff")
+  const row = patch.routes.findIndex((r) => r.source === "stereo" && r.destination === destination)
+  const prefix = "modulation_" + (row + 1) + "_"
+  const depth = 24 / (params[destination].max - params[destination].min)
+  const amount = prefix + "amount"
+  const compatible =
+    row < 0 ||
+    (value(prefix + "bipolar") &&
+      !value(prefix + "stereo") &&
+      !value(prefix + "bypass") &&
+      !value(prefix + "power") &&
+      !patch.routes[row].line_mapping &&
+      Math.abs(value(amount)) <= depth)
+  return { destination, row, amount, depth, compatible }
+}
+function spreadMenu(anchor, p, formant) {
+  const { destination, row, amount, depth, compatible } = stereoSplit(p, formant)
+  if (!compatible) return warn("This Stereo route is customized. Edit Matrix row " + (row + 1) + ".")
+  const route = row >= 0 ? row : range(64).find((i) => !patch.routes[i]?.source)
+  if (route === undefined) return warn("No free Matrix rows for stereo spread.")
+  const slider = el("input"),
+    out = el("output")
+  slider.type = "range"
+  slider.min = -100
+  slider.max = 100
+  slider.value = row < 0 ? 0 : Math.round((100 * value(amount)) / depth)
+  slider.setAttribute("aria-label", "Stereo spread")
+  const read = () => (out.textContent = slider.value + "%")
+  read()
+  slider.oninput = () => {
+    read()
+    if (row >= 0) change(amount, (slider.valueAsNumber * depth) / 100)
+  }
+  slider.onchange = () => {
+    if (row < 0 && slider.valueAsNumber !== 0)
+      message({
+        route,
+        source: "stereo",
+        destination,
+        amount: (slider.valueAsNumber * depth) / 100,
+        stereoSplit: true,
+      })
+  }
+  const reset = button("Center", () => {
+    slider.value = 0
+    slider.oninput()
   })
+  const hint = el("small", "", row < 0 ? "Uses one free Matrix row" : "Matrix row " + (row + 1))
+  const box = group(
+    "split-panel",
+    group("split-title", el("span", "", "Stereo spread"), out),
+    slider,
+    group("split-title", hint, reset),
+  )
+  showPopup(anchor, box)
+  slider.focus()
+}
+function trackingKnob(p, formant) {
+  const k = p + (formant ? "formant_spread" : "keytrack")
+  const control = knob(k, formant ? "Spread" : "Key Trk")
+  control.title = formant
+    ? "Formant spacing around MIDI 80"
+    : "Cutoff follows pitch relative to middle C (MIDI 60)"
+  const buttonNode = button("▾", () => spreadMenu(buttonNode, p, formant), "split-menu")
+  buttonNode.title = "Stereo spread"
+  buttonNode.setAttribute("aria-label", params[k].name + " stereo spread")
+  return group("tracking", control, buttonNode)
+}
+function filterKnobs(p) {
+  const model = value(p + "model")
+  return [
+    model === 5
+      ? knob(p + "formant_resonance", "Peak")
+      : model === 6
+        ? knob(p + "blend_transpose", "Cut")
+        : knob(p + "drive", "Drive"),
+    knob(p + "mix", "Mix"),
+    trackingKnob(p, model === 5),
+  ]
+}
+// The four parallel band-pass filters in formant_filter.cpp. Each vowel
+// holds the bands' MIDI centers, relative resonances and levels in dB.
+const vowels = {
+  A: [
+    [75.755, 84.545, 100.085, 101.646],
+    [0.66, 0.75, 1, 1],
+    [-2, -8, -9, -10],
+  ],
+  E: [
+    [67.35, 92.4, 99.755, 103.35],
+    [0.66, 0.75, 1, 1],
+    [0, -14, -4, -14],
+  ],
+  I: [
+    [61.783, 94.05, 101.038, 103.618],
+    [0.8, 0.75, 1, 1],
+    [0, -15, -17, -20],
+  ],
+  O: [
+    [67.35, 79.35, 99.755, 101.038],
+    [0.7, 0.75, 1, 1],
+    [-2, -6, -14, -14],
+  ],
+  U: [
+    [65.038, 74.37, 100.409, 101.646],
+    [0.7, 0.75, 1, 1],
+    [0, -20, -17, -14],
+  ],
+}
+function formantBands(get) {
+  // The engine's style table lists AIUO first, despite the selector labels.
+  const corners = get("style") === 0 ? "AIUO" : "AOIE"
+  const x = get("formant_x"),
+    y = get("formant_y")
+  const weights = [(1 - x) * (1 - y), x * (1 - y), (1 - x) * y, x * y]
+  return range(4).map((i) => {
+    const param = (field) => weights.reduce((v, w, j) => v + w * vowels[corners[j]][field][i], 0)
+    const note = 80 + (param(0) - 80) * (1 - get("formant_spread")) + get("formant_transpose")
+    const resonance = (param(1) * get("formant_resonance")) ** 3
+    return {
+      frequency: 2 ** (note / 12),
+      damping: 1 / (4 + 26 * resonance),
+      gain: 10 ** (param(2) / 20) / (1 + 2 * resonance),
+    }
+  })
+}
+function formantResponse(bands, note) {
+  // Sum complex responses before taking the magnitude to preserve the
+  // cancellation notches between neighboring bands.
+  const hz = 2 ** (note / 12)
+  let real = 0,
+    imag = 0
+  for (const { frequency, damping, gain } of bands) {
+    const d = hz / frequency - frequency / hz
+    const scale = gain / (d * d + damping * damping)
+    real += damping * scale
+    imag -= d * scale
+  }
+  return 0.5 - 0.36 * Math.log10(Math.max(0.001, Math.hypot(real, imag)))
+}
+// Log-frequency previews. The signal itself runs through the engine's filters.
+function response(p) {
+  const c = graph("response", 900, 255),
+    get = (k) => value(p + k),
+    model = get("model")
+  const x = p + (model === 5 ? "formant_x" : "cutoff"),
+    y = p + (model === 5 ? "formant_y" : "resonance")
+  xy(c, x, y)
+  const split = stereoSplit(p, model === 5)
+  watch(
+    [
+      x,
+      y,
+      ...(split.row >= 0 ? [split.amount] : []),
+      ...[
+        "keytrack",
+        "blend",
+        "mix",
+        "style",
+        "drive",
+        "blend_transpose",
+        "formant_transpose",
+        "formant_spread",
+        "formant_resonance",
+      ].map((k) => p + k),
+    ],
+    () => {
+      const cut = norm(x),
+        q = norm(y),
+        blend = get("blend"),
+        style = get("style")
+      const bell = (v, width) => Math.exp(-((v / width) ** 2))
+      const tilt = norm(p + "blend_transpose") - 0.5
+      const bands = model === 5 ? formantBands(get) : null
+      const half = split.row >= 0 && split.compatible ? (12 * value(split.amount)) / split.depth : 0
+      const leftLive = painting && live[split.destination] !== undefined
+      function plot(offset, overlay) {
+        const points = range(901).map((i) => {
+          const t = i / 900,
+            d = t - cut - offset / 128,
+            r = 2 ** (d * 10.67)
+          let y
+          if (model === 6) {
+            const cycle = Math.min(52, r * (style >= 3 ? 2 ** (tilt * 3) : 1))
+            const phase = Math.PI * cycle
+            const comb =
+              style % 3 === 0
+                ? 1 / (1 + 35 * Math.sin(phase) ** 2)
+                : Math.log10(0.03 + Math.abs(style % 3 === 1 ? Math.cos(phase) : Math.sin(phase)))
+            const fade = 1 / (1 + 0.07 * cycle)
+            y =
+              0.51 -
+              (style % 3 === 0 ? comb * 0.42 : comb * 0.59) * (0.55 + q) * fade +
+              (style >= 3
+                ? 0.08 * Math.sin(phase * 0.2 + blend * 3)
+                : 0.35 * Math.max(0, (t - 0.6 - tilt) * (1 - blend))) -
+              0.17 * bell(d + 0.33, 0.13)
+          } else if (model === 5) {
+            y = formantResponse(bands, 8 + t * 128 - offset)
+          } else if (model === 7) {
+            const phase = 12 * Math.atan(r) + (style * Math.PI) / 2
+            y =
+              0.51 -
+              (0.3 + 0.4 * q) * Math.log10(0.035 + Math.abs(Math.cos(phase))) +
+              0.16 * (blend - 1) * Math.sin(phase)
+          } else {
+            const slope = [2.1, 2.65, 3.3, 2.35, 2.9][model] * (style === 1 ? 1.8 : 1)
+            const low = Math.max(0, d) * slope,
+              high = Math.max(0, -d) * slope
+            const peak = bell(d, 0.055 - 0.027 * q) * (0.1 + 0.22 * q) * (1 + model * 0.09)
+            const band = (low + high) * 0.9
+            y =
+              0.52 +
+              (blend < 1 ? low * (1 - blend) + band * blend : high * (blend - 1) + band * (2 - blend)) -
+              peak
+            if (model === 4) y = style === 0 ? 0.45 + 0.38 / (1 + r * r) - peak : 0.51 + high - peak
+            else if (style === 2)
+              y =
+                0.5 +
+                0.52 * bell(d, 0.045) -
+                peak * 0.4 +
+                (blend < 1 ? low * (1 - blend) : high * (blend - 1))
+            else if (style === 3) y = 0.5 + 0.56 * bell(Math.abs(d) - 0.035 - 0.09 * blend, 0.026) - peak
+            else if (style === 4)
+              y =
+                0.52 +
+                band * Math.max(0, 1 - blend) +
+                0.52 * Math.max(0, blend - 1) * bell(d, 0.05) -
+                peak * (2 - blend)
+            y -= 0.06 * norm(p + "drive")
+          }
+          return [t, clamp(0.52 + (y - 0.52) * get("mix"), 0.02, 1.1)]
+        })
+        trace(c, points, overlay ? "#ffd28c" : "#ffac35", 1, overlay ? 0.18 : 0.48, !overlay)
+      }
+      plot(leftLive ? 0 : half, false)
+      if (half) plot(leftLive ? -2 * half : -half, true)
+    },
+  )
   return group(
     "filter-response",
-    group("blend", el("span", "", "⌁"), slider(p + "blend"), el("span", "", "⌁")),
+    group(
+      "blend",
+      el("span", "", model === 5 ? "←" : "⌁"),
+      slider(p + (model === 5 ? "formant_transpose" : "blend")),
+      el("span", "", model === 5 ? "→" : "⌁"),
+    ),
     c,
     slider(y, true),
     slider(x),
@@ -479,32 +799,102 @@ function filter(i) {
         if (value(p + "filter_input")) change(other, 0)
       }),
     ),
-    knob(p + "drive", "Drive"),
-    knob(p + "mix", "Mix"),
-    knob(p + "keytrack", "Key Trk"),
+    ...filterKnobs(p),
   )
   return group("unit filter-unit", head, response(p), bottom)
 }
+function showPopup(anchor, node, beside = false, event) {
+  document.querySelector(".popup")?.remove()
+  node.classList.add("popup")
+  document.body.append(node)
+  const z = Number(document.body.style.zoom),
+    r = anchor.getBoundingClientRect()
+  const point = event && (event.clientX || event.clientY)
+  const x = point ? event.clientX / z + 4 : (beside ? r.right + 6 : r.left) / z
+  const y = point ? event.clientY / z + 1 : (beside ? r.top : r.bottom) / z
+  node.style.top = clamp(y, 3, innerHeight / z - node.offsetHeight - 5) + "px"
+  node.style.left = clamp(x, 3, innerWidth / z - node.offsetWidth - 5) + "px"
+}
+document.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest(".popup")) $(".popup")?.remove()
+})
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") $(".popup")?.remove()
+})
 function pitch(p) {
   const q = p + "transpose_quantize"
   const dots = button(
     "",
     () => {
       const keyboard = group("quantize")
-      for (let i = 0; i < 12; i++) {
-        const key = button(["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"][i], () =>
-          change(q, value(q) ^ (1 << i)),
-        )
-        watch([q], () => key.setAttribute("aria-pressed", !!(value(q) & (1 << i))))
+      for (const [i, label] of [
+        "C",
+        "C♯",
+        "D",
+        "D♯",
+        "E",
+        "F",
+        "F♯",
+        "G",
+        "G♯",
+        "A",
+        "A♯",
+        "B",
+        "Global Snap",
+      ].entries()) {
+        const key = button(label, () => {
+          change(q, value(q) ^ (1 << i))
+          key.setAttribute("aria-pressed", !!(value(q) & (1 << i)))
+        })
+        key.setAttribute("aria-pressed", !!(value(q) & (1 << i)))
         keyboard.append(key)
       }
-      dots.parentNode.append(keyboard)
-      keyboard.onmouseleave = () => keyboard.remove()
+      showPopup(dots, keyboard)
     },
     "dots",
   )
   dots.title = "Transpose quantization"
+  dots.setAttribute("aria-label", p.replaceAll("_", " ") + "pitch snap")
+  for (const i of range(12)) {
+    const dot = el("i")
+    dot.style.left = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12][i] * 7.6 + "%"
+    dot.style.top = [1, 3, 6, 8, 10].includes(i) ? "5%" : "54%"
+    dots.append(dot)
+  }
+  watch([q], () =>
+    Array.from(dots.children).forEach((dot, i) => dot.classList.toggle("lit", !!(value(q) & (1 << i)))),
+  )
   return group("duo", number(p + "transpose"), el("span", "", "Pitch"), number(p + "tune"), dots)
+}
+function unison(p, mini = false) {
+  const c = graph(mini ? "mini-voices" : "voices", mini ? 140 : 520, mini ? 42 : 110)
+  watch(
+    ["unison_voices", "unison_detune", "detune_power", "detune_range", "unison_blend"].map((k) => p + k),
+    () => {
+      const n = Math.round(value(p + "unison_voices")),
+        ctx = c.getContext("2d")
+      c.dataset.voices = n
+      ctx.clearRect(0, 0, c.width, c.height)
+      ctx.fillStyle = "#b18bff"
+      const power = value(p + "detune_power"),
+        depth = norm(p + "unison_detune") ** 2
+      for (let i = 0; i < n; i++) {
+        const t = n === 1 ? 0 : (2 * i) / (n - 1) - 1
+        const spread =
+          Math.abs(power) < 0.01 ? t : (Math.sign(t) * Math.expm1(Math.abs(t) * power)) / Math.expm1(power)
+        const x = (0.5 + 0.48 * spread * (mini ? Math.max(depth, n / 18) : depth)) * c.width
+        ctx.globalAlpha = Math.abs(t) < 0.01 ? 1 : 0.36 + 0.64 * value(p + "unison_blend")
+        ctx.fillRect(
+          x - 1,
+          mini ? 2 : ((i + 0.12) * c.height) / n,
+          mini ? 3 : 2,
+          mini ? 36 : (0.75 * c.height) / n,
+        )
+      }
+    },
+  )
+  if (!mini) control(c, p + "detune_power")
+  return c
 }
 function rail(key, label, after) {
   return group("rail", toggle(key, "", "power", after), el("b", "", label))
@@ -536,7 +926,11 @@ function oscillator(i) {
       ),
     )
   else {
-    const pair = (title, a, b) => group("duo", number(p + a), el("span", "", title), number(p + b))
+    const pair = (title, a, b) => {
+      const pair = group("duo", number(p + a), el("span", "", title), number(p + b))
+      if (title === "Unison") pair.append(unison(p, true))
+      return pair
+    }
     const morph = [
       "---",
       "Vocode",
@@ -550,6 +944,8 @@ function oscillator(i) {
       "Phase Disperse",
       "Shepard Tone",
       "Spectral Time Skew",
+      "Data Compress (unavailable)",
+      "Spectral Filter",
     ]
     const others = [1, 2, 3].filter((n) => n !== i)
     const warp = [
@@ -600,6 +996,7 @@ function ui() {
     arrows,
     rate,
     filterModel,
+    filterKnobs,
     response,
     rail,
     control,
@@ -895,11 +1292,13 @@ function curve(asset, index, original) {
     }
   })
   const shapes = Object.keys(linePresets).filter((n) => asset !== "lfo" || n !== "Linear")
+  if (asset === "lfo") shapes.push(...local.lfos.keys())
   if (!shapes.includes(line.name)) shapes.unshift(line.name)
   function pick(i) {
     const name = shapes[(i + shapes.length) % shapes.length],
       a = linePresets[name]
-    if (!a) return
+    if (asset === "lfo" && local.lfos.has(name)) return message({ asset, index, data: local.lfos.get(name) })
+    if (!Object.hasOwn(linePresets, name)) return
     pts.splice(0, pts.length, ...range(a.length / 2).map((j) => [a[2 * j], a[2 * j + 1], 0]))
     line.smooth = name === "Sine"
     save(name)
@@ -943,6 +1342,19 @@ function curve(asset, index, original) {
   paint()
   return [tools, box]
 }
+const assignments = createAssignments({
+  el,
+  button,
+  control,
+  watch,
+  value,
+  change,
+  enter,
+  message,
+  showPopup,
+  prettify,
+  warn,
+})
 function source(k, label, extra = "", click = () => {}) {
   const b = button(label, click, "source " + extra)
   b.dataset.source = k
@@ -981,17 +1393,11 @@ function source(k, label, extra = "", click = () => {}) {
       },
     }
   })
+  const markers = el("span", "depths")
   patch.routes.forEach((r, i) => {
-    if (r.source !== k) return
-    const depth = control(el("i", "depth"), "modulation_" + (i + 1) + "_amount")
-    depth.title = prettify(r.destination)
-    depth.onpointerdown = ((fn) => (e) => {
-      e.stopPropagation()
-      fn(e)
-    })(depth.onpointerdown)
-    depth.onclick = (e) => e.stopPropagation()
-    b.append(depth)
+    if (r.source === k) markers.append(assignments.marker(i, patch))
   })
+  if (markers.childElementCount) b.append(markers)
   return b
 }
 function mod() {
@@ -1038,17 +1444,8 @@ function mod() {
       knob(l + "stereo", "Stereo"),
     ),
   )
-  const randomView = graph("random-view")
-  trace(
-    randomView,
-    [
-      [0, 0.5],
-      [1, 0.5],
-    ],
-    "#777",
-    0,
-    0,
-  )
+  const randomView = graph("random-view", 600, 112)
+  watch([r + "stereo"], () => drawRandom(randomView))
   const rand = group(
     "random-content",
     group("inline", toggle(r + "sync_type", "Sync", "switch"), toggle(r + "stereo", "Stereo", "switch")),
@@ -1118,7 +1515,156 @@ function mod() {
     ),
   )
 }
+function loadScale() {
+  const input = el("input")
+  input.type = "file"
+  input.accept = ".scl"
+  input.onchange = async () => {
+    try {
+      const file = input.files[0]
+      if (file.size > 65536) throw Error("Scale exceeds 64 KB")
+      const lines = (await file.text())
+        .split(/\r?\n/)
+        .map((l) => l.split("!")[0].trim())
+        .filter(Boolean)
+      const n = Number(lines[1])
+      if (!Number.isInteger(n) || n < 1 || n > 256 || lines.length !== n + 2)
+        throw Error("Invalid Scala scale")
+      const steps = lines.slice(2).map((s) => {
+        const token = s.split(/\s/)[0],
+          [a, b = 1] = token.split("/").map(Number)
+        const semitones = token.includes(".") ? Number(token) / 100 : 12 * Math.log2(a / b)
+        if (!Number.isFinite(semitones)) throw Error("Invalid scale interval")
+        return semitones
+      })
+      message({ tuning: { name: file.name, steps: [0, ...steps] } })
+    } catch (err) {
+      warn(err.message)
+    }
+  }
+  input.click()
+}
 function advanced() {
+  const search = button(
+    showParams ? "Back" : "⌕",
+    () => {
+      showParams = !showParams
+      render()
+    },
+    "find-param",
+  )
+  search.title = "All parameters"
+  if (showParams) {
+    const [tools, list] = parameterList()
+    tools.prepend(search)
+    return [tools, list]
+  }
+  const rows = [1, 2, 3].map((i) => {
+    const p = "osc_" + i + "_",
+      column = (name, ...nodes) =>
+        group(
+          "unit inline adv-box",
+          group("rail", el("b", "", "OSC " + i + " " + name)),
+          group("stack", ...nodes),
+        )
+    const stack = choice(p + "stack_style", [
+      "Unison",
+      "Center Drop 12",
+      "Center Drop 24",
+      "Octave",
+      "2x Octave",
+      "Power Chord",
+      "2x Power Chord",
+      "Major Chord",
+      "Minor Chord",
+      "Harmonics",
+      "Odd Harmonics",
+    ])
+    const controls = column(
+      "Unison",
+      group("inline", field("Stack", stack), knob(p + "unison_blend", "Unison Blend"), unison(p)),
+      group(
+        "inline",
+        number(p + "detune_range", "Detune Range"),
+        knob(p + "stereo_spread", "Stereo Unison"),
+        knob(p + "frame_spread", "Table Spread"),
+        knob(p + "spectral_morph_spread", "Spect Spread"),
+        knob(p + "distortion_spread", "Dist Spread"),
+      ),
+    )
+    controls.classList.toggle("dim", !value(p + "on"))
+    return group(
+      "adv-row",
+      column(
+        "Options",
+        toggle(p + "midi_track", "Note Track", "switch"),
+        toggle(p + "smooth_interpolation", "Hi-Res Wavetable", "switch"),
+      ),
+      controls,
+    )
+  })
+  const box = (label, ...nodes) => group("unit stack adv-section", el("b", "adv-title", label), ...nodes)
+  const tuning = select(
+    "Tuning",
+    [patch.tuning || "Default", "Load Scala…", ...(patch.tuning ? ["Default"] : [])],
+    0,
+    (i) => {
+      tuning.value = "0"
+      if (i === 1) loadScale()
+      if (i === 2) message({ tuning: null })
+    },
+  )
+  const voice = box(
+    "Voice",
+    field(
+      "Note Priority",
+      choice("voice_priority", ["Newest", "Oldest", "Highest", "Lowest", "Round Robin"]),
+    ),
+    field("Voice Override", choice("voice_override", ["Kill", "Steal"])),
+    field("Tuning", tuning),
+    toggle("mpe_enabled", "MPE Enabled", "switch"),
+    group("inline", number("voice_tune", "Tune"), number("voice_transpose", "Transpose")),
+  )
+  const quality = box(
+    "Oversampling",
+    ...["1× (Draft)", "2× (Recommended)", "4× (High CPU)", "8× (Ultra CPU)"].map((label, i) => {
+      const b = button(label, () => change("oversampling", i), "switch")
+      watch(["oversampling"], () => b.setAttribute("aria-pressed", value("oversampling") === i))
+      return b
+    }),
+  )
+  const display = box(
+    "Display",
+    field(
+      "Frequency Units",
+      select("Frequency units", ["Semitones", "Hertz"], +hertz, (i) => {
+        hertz = !!i
+      }),
+    ),
+    field(
+      "Theme",
+      select("Theme", ["Default", "Midnight"], +document.body.classList.contains("midnight"), (i) =>
+        document.body.classList.toggle("midnight", !!i),
+      ),
+    ),
+  )
+  const scope = graph("analysis-wave", 1024, 300),
+    spectrum = graph("analysis-spectrum", 1024, 300)
+  trace(
+    scope,
+    [
+      [0, 0.5],
+      [1, 0.5],
+    ],
+    "#b48cff",
+    0,
+    0,
+  )
+  const analysis = box("Analysis", scope, spectrum)
+  analysis.firstChild.append(search)
+  return [...rows, group("adv-lower", voice, group("stack", quality, display), analysis)]
+}
+function parameterList() {
   const search = el("input")
   search.type = "search"
   search.placeholder = "Find a parameter"
@@ -1194,14 +1740,21 @@ function macro(index) {
   edit.setAttribute("aria-label", edit.title)
   return group("macro", dial, edit, source("macro_control_" + index, "", "macro-source"))
 }
+let effectMeters
 function render() {
   if (!patch) return
+  $(".popup")?.remove()
   watchers.clear()
   const y = article.scrollTop
-  article.className = page.toLowerCase()
+  article.className = page.toLowerCase() + (page === "Advanced" && showParams ? " searching" : "")
   article.replaceChildren(
     ...{ Voice: voice, Effects: () => rack(ui()), Matrix: () => matrix(ui()), Advanced: advanced }[page](),
   )
+  const meterRack = !!article.querySelector(".effect-meter")
+  if (meterRack !== effectMeters) {
+    effectMeters = meterRack
+    message({ effectMeters })
+  }
   article.scrollTop = y
   $("aside").replaceChildren(...range(4).map((i) => macro(i + 1)))
   $("#wheels").replaceChildren(knob("pitch_wheel", "Pitch"), knob("mod_wheel", "Mod"))
@@ -1213,7 +1766,7 @@ function render() {
   $("aside").append(source("pitch_wheel", "Pitch Whl"), source("mod_wheel", "Mod Whl"))
 }
 
-const library = createLibrary({ message, warn, release, fit })
+const library = createLibrary({ message, warn, release, fit, render, linePresets })
 for (const tab of document.querySelectorAll("nav button"))
   tab.onclick = () => {
     $("nav .active").classList.remove("active")
@@ -1236,7 +1789,6 @@ function release() {
   if (!held) return
   held.classList.remove("held")
   held = null
-  library.audition(false)
   message({ note: -1 })
 }
 window.addEventListener("blur", release)
@@ -1258,7 +1810,6 @@ function keyboard() {
       key.classList.add("held")
       held = key
       message({ note: pitch })
-      library.audition(true)
     }
     key.dataset.pitch = pitch
     key.onpointermove = (e) => {
@@ -1282,6 +1833,14 @@ function keyboard() {
 keyboard()
 window.addEventListener("message", (e) => {
   if (e.source !== parent || !(e.data instanceof ArrayBuffer)) return
+  if (e.data.byteLength === 21 * 4 && new DataView(e.data).getFloat32(0, true) === 12346) {
+    if (patch && !document.hidden) paintEffects(new Float32Array(e.data, 4))
+    return
+  }
+  if (e.data.byteLength === (rightRandom + 4) * 4 && new DataView(e.data).getFloat32(0, true) === 12345) {
+    if (patch && !document.hidden) paintFrame(new Float32Array(e.data))
+    return
+  }
   const obj = JSON.parse(new TextDecoder().decode(e.data))
   if (library.receive(obj)) return
   if (obj.error) return warn("Preset unchanged. " + obj.error)
@@ -1305,10 +1864,191 @@ window.addEventListener("message", (e) => {
     notice.classList.add("compatibility")
     notice.hidden = false
   }
+  live = {}
+  rightLive = {}
+  for (const history of randomHistory) history.length = 0
   patch = obj
+  assignments.sync(patch.routes)
   params = Object.fromEntries(
     obj.params.map(([key, id, v, min, max, def, step, name]) => [key, { id, v, min, max, def, step, name }]),
   )
   render()
 })
 message({ read: true })
+// The engine sends one display frame at most every 1/30 second while sounding.
+// Never write these derived values to the preset or host automation.
+// Keep the stereo histories separate even when a different RAND tab is open.
+// Vital puts the newest sample on the left and moves older values rightward.
+const randomHistory = range(4).map(() => ({
+  length: 0,
+  channels: [new Float32Array(64), new Float32Array(64)],
+}))
+function drawRandom(canvas) {
+  const { channels, length } = randomHistory[random - 1]
+  const ctx = canvas.getContext("2d")
+  const { width, height } = canvas
+  ctx.clearRect(0, 0, width, height)
+  ctx.fillStyle = "#626669"
+  ctx.fillRect(0, height / 2 - 1, width, 2)
+  if (!length) return
+  for (let side = value("random_" + random + "_stereo") ? 1 : 0; side >= 0; side--) {
+    const data = channels[side]
+    ctx.beginPath()
+    for (let j = 0; j < length; j++)
+      ctx.lineTo((width * j) / (data.length - 1), 3 + (1 - data[j]) * (height - 6))
+    ctx.lineWidth = 4
+    ctx.lineJoin = "round"
+    ctx.strokeStyle = side ? "#40c4ff" : "#1de9b6"
+    ctx.stroke()
+    ctx.lineTo((width * (length - 1)) / (data.length - 1), height)
+    ctx.lineTo(0, height)
+    ctx.fillStyle = side ? "#40c4ff36" : "#1de9b636"
+    ctx.fill()
+  }
+}
+const rightRoutes = 640 + 2048
+const rightRandom = rightRoutes + 64
+function updateRandom(frame, voices) {
+  for (const [i, history] of randomHistory.entries()) {
+    const source = "random_" + (i + 1)
+    if (
+      !voices ||
+      !patch.routes.some((r, j) => r.source === source && !value("modulation_" + (j + 1) + "_bypass"))
+    ) {
+      history.length = 0
+      continue
+    }
+    const [left, right] = history.channels
+    left.copyWithin(1, 0)
+    right.copyWithin(1, 0)
+    left[0] = clamp(frame[100 + i])
+    right[0] = clamp(frame[rightRandom + i])
+    history.length = Math.min(left.length, history.length + 1)
+  }
+  const canvas = $(".random-view")
+  if (canvas) drawRandom(canvas)
+}
+function paintEffects(meters) {
+  if (!effectMeters || document.body.classList.contains("browsing")) return
+  for (const canvas of article.querySelectorAll(".effect-meter")) canvas.paintEffect(meters)
+}
+function paintFrame(frame) {
+  const voices = frame[2],
+    active = frame[3],
+    pcm = frame.subarray(640, rightRoutes)
+  const changed = new Set(Object.keys(live))
+  live = {}
+  rightLive = {}
+  if (active)
+    patch.routes.forEach(({ destination: k }, i) => {
+      const p = params[k],
+        total = frame[8 + i]
+      if (!p || !Number.isFinite(total)) return
+      live[k] = clamp(p.step ? Math.round(total) : total, p.min, p.max)
+      const right = frame[rightRoutes + i]
+      if (Number.isFinite(right)) rightLive[k] = clamp(p.step ? Math.round(right) : right, p.min, p.max)
+      changed.add(k)
+    })
+  if (voices) {
+    for (const [i, p] of ["filter_1_", "filter_2_", "filter_fx_"].entries()) {
+      const total = frame[5 + i],
+        key = p + "cutoff"
+      if (!value(p + "on") || value(p + "model") === 5 || !Number.isFinite(total)) continue
+      live[key] = clamp(total, params[key].min, params[key].max)
+      changed.add(key)
+    }
+  }
+  const callbacks = new Set()
+  for (const k of changed) for (const fn of watchers.get(k) ?? []) callbacks.add(fn)
+  painting = true
+  try {
+    for (const fn of callbacks) fn()
+    document.querySelectorAll(".wavetable").forEach((c, i) => {
+      c.preview(voices ? frame.subarray(256 + i * 128, 384 + i * 128) : null)
+    })
+    const phase = (v) => clamp((v % 1) / 0.9)
+    const play = (node, position) => {
+      if (!node) return
+      node.classList.toggle("playing", !!voices && position > 0)
+      node.style.setProperty("--position", 100 * clamp(position) + "%")
+    }
+    play($(".shape .curve"), phase(frame[85 + 2 * (lfo - 1)]))
+    play($(".sampler .wave-panel"), phase(frame[104]))
+    const state = frame[73 + 2 * (env - 1)]
+    const t = ["delay", "attack", "hold", "decay", "release"].reduce(
+      (sum, k, i) => sum + value("env_" + env + "_" + k) ** 4 * clamp(state - i - 1),
+      0,
+    )
+    play($(".envelope"), t / windows[env])
+    for (const node of document.querySelectorAll(".source[data-source]")) {
+      const [src, i] = node.dataset.source.split("_")
+      const pos = { env: 72 + 2 * (i - 1), lfo: 84 + 2 * (i - 1), random: 100 + (i - 1) }[src]
+      if (!Number.isFinite(pos)) continue
+      node.classList.toggle("playing", !!voices && frame[pos] !== 0)
+      node.style.setProperty("--height", 100 * clamp(frame[pos]) + "%")
+    }
+    updateRandom(frame, voices)
+    document.querySelectorAll(".thresholds").forEach((node, i) => {
+      const level = 10 * Math.log10(Math.max(1e-8, frame[105 + i]))
+      node.style.setProperty("--db", 100 * clamp(-level / 80) + "%")
+    })
+    paintEffects(frame.subarray(108, 128))
+  } finally {
+    painting = false
+  }
+  document.querySelectorAll(".key").forEach((key, i) => {
+    const on = !!frame[128 + i]
+    if (key.classList.contains("sounding") !== on) key.classList.toggle("sounding", on)
+  })
+  library.draw(pcm.subarray(-256), frame[4])
+  const scope = $(".analysis-wave")
+  if (scope) {
+    trace(
+      scope,
+      Array.from(pcm.subarray(-512), (v, i) => [i / 511, 0.5 - 0.75 * v]),
+      "#b38aff",
+      0.5,
+      0,
+    )
+    trace($(".analysis-spectrum"), spectrum(pcm, frame[1]), "#a988ff", 1, 0.38)
+  }
+}
+
+// Hann-windowed radix-2 FFT with a logarithmic frequency axis and 80 dB range.
+function spectrum(pcm, rate) {
+  const n = pcm.length,
+    re = new Float32Array(n),
+    im = new Float32Array(n)
+  for (let i = 0, j = 0; i < n; i++) {
+    re[j] = pcm[i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n))
+    let bit = n >> 1
+    while (j & bit) {
+      j ^= bit
+      bit >>= 1
+    }
+    j ^= bit
+  }
+  for (let step = 1; step < n; step *= 2) {
+    for (let j = 0; j < step; j++) {
+      const a = Math.cos((Math.PI * j) / step),
+        b = -Math.sin((Math.PI * j) / step)
+      for (let i = j; i < n; i += 2 * step) {
+        const k = i + step,
+          x = a * re[k] - b * im[k],
+          y = a * im[k] + b * re[k]
+        re[k] = re[i] - x
+        im[k] = im[i] - y
+        re[i] += x
+        im[i] += y
+      }
+    }
+  }
+  const points = [[0, 1]]
+  for (let i = 1; i < n / 2 && (i * rate) / n <= 20000; i++) {
+    const x = Math.log10((i * rate) / n / 20) / 3
+    points.push([x, clamp(-Math.log10((4 * Math.hypot(re[i], im[i])) / n) / 4)])
+  }
+  return points
+}
+document.addEventListener("visibilitychange", () => message({ visuals: !document.hidden }))
+message({ visuals: true })

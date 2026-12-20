@@ -2,6 +2,23 @@
 #include "load_save.h"
 #include "tuning.h"
 
+Tuning::Tuning() : scale_start_midi_note_(60), reference_midi_note_(0), default_(true) {}
+
+void Tuning::loadScale(std::vector<float> scale) {
+  int steps = int(scale.size()) - 1;
+  if (steps < 1 || steps > 256 || scale[0] != 0 || scale.back() <= 0)
+    throw std::invalid_argument("invalid scale");
+  for (float v : scale)
+    if (!std::isfinite(v) || std::abs(v) > 128) throw std::invalid_argument("invalid scale interval");
+  for (int i = 0; i < kTuningSize; ++i) {
+    int delta = i - kTuningCenter;
+    int degree = (delta % steps + steps) % steps;
+    float pitch = ((delta - degree) / steps) * scale.back() + scale[degree];
+    tuning_[i] = std::clamp(pitch, -60.f, 67.f);
+  }
+  default_ = false;
+}
+
 // The engine uses the incoming MIDI note directly when there's no tuning loaded.
 float Tuning::convertMidiNote(int note) const {
   const int offset = note - scale_start_midi_note_;

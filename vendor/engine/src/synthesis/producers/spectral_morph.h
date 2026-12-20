@@ -1,3 +1,4 @@
+// Modified for Virtual WebCLAP on 19 December 2026. See NOTICE.md.
 /* Copyright 2013-2019 Matt Tytel
  *
  * vital is free software: you can redistribute it and/or modify
@@ -48,6 +49,38 @@ namespace vital {
 
   static force_inline void transformAndWrapBuffer(FourierTransform* transform, poly_float* buffer) {
     transformAndWrapBuffer(transform, (mono_float*)buffer);
+  }
+
+  // Virtual's spectral filter. The amount sweeps 128 semitones and phase
+  // narrows the window from 20 octaves to 2.5. Preserve the phase of each bin.
+  static void filterHarmonics(const Wavetable::WavetableData* table, int frame, poly_float* dest,
+                              FourierTransform* transform, float amount, int last_harmonic,
+                              LineGenerator& curve, float phase) {
+    const float scale = futils::exp2(3.0f * phase) / 20.0f;
+    const float offset = 0.5f + 1.0f / curve.resolution() - (128.0f / 12.0f) * amount * scale;
+    auto response = [&](float octave) {
+      return utils::clamp(curve.valueAtPhase(offset + octave * scale), 0.0f, 1.0f);
+    };
+    // Approximate makeup gain for narrow curves and attenuated fundamentals.
+    float sum = 0.0f;
+    for (int i = 0; i < 20; ++i)
+      sum += response(0.5f * i);
+    const float average = sum / 20.0f;
+    const float tilt = utils::clamp((average - response(0.0f)) / std::max(0.01f, average), 0.0f, 1.0f);
+    const float width_weight = utils::clamp(1.6f - 3.4f * phase, 0.5f, 1.6f);
+    const float gain = std::min(6.0f, 1.5f * (1.0f + tilt * width_weight) / std::sqrt(std::max(0.01f, average)));
+    const auto* amplitudes = table->frequency_amplitudes[frame];
+    const auto* frequencies = table->normalized_frequencies[frame];
+    auto* bins = dest + 1;
+    const int last = std::min(kMaxPolyIndex - 1, last_harmonic / 2);
+    for (int i = 0; i <= last; ++i) {
+      const float a = i ? response(futils::log2(float(2 * i))) : 0.0f;
+      const float b = response(futils::log2(float(2 * i + 1)));
+      bins[i] = amplitudes[i] * frequencies[i] * poly_float(a, a, b, b) * gain;
+    }
+    for (int i = last + 1; i <= kMaxPolyIndex; ++i)
+      bins[i] = 0.0f;
+    transformAndWrapBuffer(transform, dest);
   }
 
   static void passthroughMorph(const Wavetable::WavetableData* wavetable_data,

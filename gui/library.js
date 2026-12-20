@@ -1,4 +1,5 @@
 import bank from "./bank.js"
+import { createBanks } from "./banks.js"
 
 const $ = (selector) => document.querySelector(selector)
 const favoritesKey = "com.polinom.virtual.favorites.1"
@@ -60,6 +61,13 @@ async function describe(file) {
   return {
     id: "file/" + path,
     file,
+    path:
+      parent >= 0
+        ? path
+            .split("/")
+            .slice(parent + 1)
+            .join("/")
+        : file.name,
     folder: "local/" + folder,
     folderName: folder,
     name: file.name.replace(/\.vital$/i, ""),
@@ -70,7 +78,7 @@ async function describe(file) {
   }
 }
 
-export function createLibrary({ message, warn, release, fit }) {
+export function createLibrary({ message, warn, release, fit, render, linePresets }) {
   const panel = $("#bank")
   const browse = $("#browse")
   const list = $("#choices")
@@ -81,7 +89,7 @@ export function createLibrary({ message, warn, release, fit }) {
   const back = [],
     forward = []
   let favorites = readFavorites()
-  let selected, patch, pending, scopeTimer
+  let selected, patch, pending, capturing
   let folder = "all",
     sort = "date",
     ascending = false,
@@ -246,7 +254,7 @@ export function createLibrary({ message, warn, release, fit }) {
   // Wait for the engine to validate a patch before changing selection or
   // recording history. Capture the current edits, not the original bank entry.
   async function choose(item, direction = 0) {
-    if (!patch || pending) return
+    if (!patch || pending || capturing) return
     release()
     pending = { item, direction }
     try {
@@ -326,6 +334,34 @@ export function createLibrary({ message, warn, release, fit }) {
   }
   browse.onclick = () => show(panel.hidden)
   $("#dismiss").onclick = () => show(false)
+  $("#menu-browse").onclick = () => show(true)
+  $("#menu-export").onclick = () => message({ export: true })
+  createBanks({
+    entries,
+    describe,
+    render,
+    linePresets,
+    warn,
+    view: () => ({ folder, visible, selected, name: patch?.name || "Init" }),
+    refresh(id) {
+      folders()
+      if (id) {
+        folder = id
+        styles.clear()
+        search.value = ""
+        show(true)
+      }
+      refresh()
+    },
+    capture() {
+      return new Promise((resolve, reject) => {
+        if (pending || capturing || !patch) return reject(Error("Wait for the preset to finish loading."))
+        capturing = { resolve, reject }
+        message({ capture: true })
+      })
+    },
+    save: (entry) => choose(entry),
+  })
   $("#options").onclick = () => showMenu(menu.hidden)
   $("#add-files").onclick = () => $("#file").click()
   $("#add-folder").onclick = () => $("#directory").click()
@@ -376,7 +412,8 @@ export function createLibrary({ message, warn, release, fit }) {
     }
   }
   document.addEventListener("keydown", (e) => {
-    if (panel.hidden && e.key === "Escape" && !menu.hidden) {
+    if ($("#bank-dialog").open) return
+    if (e.key === "Escape" && !menu.hidden) {
       showMenu(false)
       return
     }
@@ -402,8 +439,7 @@ export function createLibrary({ message, warn, release, fit }) {
 
   const canvas = $("#scope")
   const ctx = canvas.getContext("2d")
-  function draw(trace) {
-    const peak = Math.max(...trace.map(Math.abs))
+  function draw(trace, peak = Math.max(...trace.map(Math.abs))) {
     $(".master").style.setProperty("--level", Math.min(100, 100 * Math.sqrt(peak)) + "%")
     ctx.clearRect(0, 0, canvas.width, canvas.height)
     ctx.beginPath()
@@ -418,7 +454,14 @@ export function createLibrary({ message, warn, release, fit }) {
   function receive(obj) {
     if (obj.settings) return false
     if (obj.trace) {
-      if (scopeTimer) draw(obj.trace)
+      draw(obj.trace)
+      return true
+    }
+    if (capturing && (obj.error || obj.captured)) {
+      const { resolve, reject } = capturing
+      capturing = null
+      if (obj.error) reject(Error(obj.error))
+      else resolve(obj.captured)
       return true
     }
     if (obj.error) pending = null
@@ -432,15 +475,5 @@ export function createLibrary({ message, warn, release, fit }) {
     }
     return false
   }
-  // Every incoming WebCLAP message delays openDAW's state save. Only sample
-  // output while the on-screen keyboard is held, never poll an idle project.
-  function audition(held) {
-    clearInterval(scopeTimer)
-    scopeTimer = null
-    if (held) {
-      message({ scope: true })
-      scopeTimer = setInterval(() => message({ scope: true }), 65)
-    } else draw([0, 0])
-  }
-  return { update, receive, audition }
+  return { update, receive, draw }
 }

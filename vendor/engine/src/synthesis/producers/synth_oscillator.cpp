@@ -1,3 +1,4 @@
+// Modified for Virtual WebCLAP on 19 December 2026. See NOTICE.md.
 /* Copyright 2013-2019 Matt Tytel
  *
  * vital is free software: you can redistribute it and/or modify
@@ -790,11 +791,24 @@ namespace vital {
       int last_harmonic = std::max<int>(0, WaveFrame::kWaveformSize * futils::exp2(-bin_shift));
       last_harmonic = std::min(last_harmonic, WaveFrame::kWaveformSize / 2);
 
-      spectralMorph(wavetable_data, table_index, fourier_buffer,
-                    fourier_transform_.get(), shift, last_harmonic, RandomValues::instance()->buffer());
+      if (voice_block_.spectral_morph == kSpectralFilter) {
+        filterHarmonics(wavetable_data, table_index, fourier_buffer, fourier_transform_.get(), shift,
+                        last_harmonic, wavetable_->spectral_filter, input(kSpectralMorphPhase)->at(0)[i]);
+      } else {
+        spectralMorph(wavetable_data, table_index, fourier_buffer,
+                      fourier_transform_.get(), shift, last_harmonic, RandomValues::instance()->buffer());
+      }
       wave_buffers_[buffer_index] = ((mono_float*)fourier_buffer) + poly_float::kSize - 1;
 
-      if (i == index && morph_amount[i] == morph_amount[i + 1] && wave_index[i] == wave_index[i + 1]) {
+      if (wavetable_->request_preview && !phase_update && i == index) {
+        wavetable_->request_preview = false;
+        for (int j = 0; j < 128; ++j)
+          wavetable_->preview[j] = wave_buffers_[buffer_index][1 + j * (Wavetable::kWaveformSize / 128)];
+      }
+
+      if (i == index && morph_amount[i] == morph_amount[i + 1] && wave_index[i] == wave_index[i + 1] &&
+          (voice_block_.spectral_morph != kSpectralFilter ||
+           input(kSpectralMorphPhase)->at(0)[i] == input(kSpectralMorphPhase)->at(0)[i + 1])) {
         last_buffers_[buffer_index + 1] = wave_buffers_[buffer_index + 1];
         wave_buffers_[buffer_index + 1] = wave_buffers_[buffer_index];
         return;
@@ -836,7 +850,7 @@ namespace vital {
         poly_float voice_increment = phase_inc * detunings_[v] * frequency_mult;
         poly_float t = v * t_inc;
         poly_float frame = wave_frame + t * frame_spread;
-        poly_int wave_index = utils::toInt(utils::clamp(frame, 0.0f, kNumOscillatorWaveFrames - 1));
+        poly_int wave_index = utils::floorToInt(utils::clamp(frame, 0.0f, kNumOscillatorWaveFrames - 1));
 
         computeSpectralWaveBufferPair<spectralMorph>(v, index, formant_shift, phase_inc_adjustment,
                                                      wave_index, voice_increment, morph_amount);
@@ -848,7 +862,7 @@ namespace vital {
 
       poly_float morph_amount = spectral_morph_values_[0];
       poly_float voice_increment = phase_inc * detunings_[0] * frequency_mult;
-      poly_int wave_index = utils::toInt(utils::clamp(wave_frame, 0.0f, kNumOscillatorWaveFrames - 1));
+      poly_int wave_index = utils::floorToInt(utils::clamp(wave_frame, 0.0f, kNumOscillatorWaveFrames - 1));
 
       computeSpectralWaveBufferPair<spectralMorph>(0, index, formant_shift, phase_inc_adjustment,
                                                    wave_index, voice_increment, morph_amount);

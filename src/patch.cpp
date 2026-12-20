@@ -1,6 +1,7 @@
 // GPL-3.0. The parameter, preset and modulation mapping follows the upstream
 // SynthBase and LoadSave algorithms (Matt Tytel, 2013-2019).
 #include "patch.h"
+#include "synth_oscillator.h"
 
 namespace virtual_synth {
 namespace {
@@ -79,11 +80,16 @@ void checkModifier(const std::string& type, const json& part, const json& frame)
   } else throw std::invalid_argument("unsupported wavetable component");
 }
 
+// FileSource loads PCM dynamically. Imported tables can exceed the desktop
+// editor's recording limit. Keep the offset small enough for renderWaveBlend
+// to scale it by 2048 into a signed int even at the minimum window size.
+constexpr int maxSourceFrames = 524288;
+
 void checkFile(const json& part) {
   MemoryOutputStream decoded;
   Base64::convertFromBase64(decoded, part.at("audio_file").get<std::string>());
   const size_t n = decoded.getDataSize();
-  require(n >= 8 && n % 2 == 0 && n <= 2 * FileSource::kMaxFileSourceSamples, "invalid audio source");
+  require(n >= 8 && n % 2 == 0 && n <= 2 * maxSourceFrames, "invalid audio source");
   bounded(part.at("window_size"), 1, FileSource::kMaxFileSourceSamples);
   require(part.at("normalize_gain").is_boolean(), "invalid gain");
   if (part.count("audio_sample_rate")) integer(part.at("audio_sample_rate"), 1000, 384000);
@@ -115,7 +121,7 @@ void checkWave(const json& wave) {
           checkBlob(frame.at("wave_data"), sizeof(float) * vital::WaveFrame::kWaveformSize, true);
         } else if (type == "Audio File Source") {
           bounded(frame.at("window_size"), 1, FileSource::kMaxFileSourceSamples);
-          bounded(frame.at("start_position"), 0, FileSource::kMaxFileSourceSamples);
+          bounded(frame.at("start_position"), 0, maxSourceFrames - 1);
           bounded(frame.at("window_fade"), 0, 1);
         } else if (type == "Line Source") {
           checkLine(frame.at("line"));
@@ -156,6 +162,13 @@ Patch::Patch(json data) : document(std::move(data)) {
   if (document.count("preset_name")) require(document["preset_name"].is_string(), "invalid name");
   else document["preset_name"] = "Untitled";
 
+  if (document.count("virtual_tuning")) {
+    const auto& scale = document.at("virtual_tuning");
+    require(scale.at("steps").is_array() && scale.at("steps").size() <= 257, "invalid tuning");
+    tuning.loadScale(scale.at("steps").get<std::vector<float>>());
+    tuning.setName(scale.at("name").get<std::string>());
+    engine.setTuning(&tuning);
+  }
   for (const auto& item : engine.getControls()) {
     const auto& key = item.first;
     const auto& info = vital::Parameters::getDetails(key);
@@ -165,7 +178,7 @@ Patch::Patch(json data) : document(std::move(data)) {
     const double value = s.count(key) ? s.at(key).get<double>() : info.default_value;
     require(std::isfinite(value), "invalid parameter");
     const bool newerMorph = key.find("_spectral_morph_type") != std::string::npos &&
-                            value > info.max && value <= 255 && value == std::floor(value);
+                            (value == vital::SynthOscillator::kDataCompress || value > info.max) && value <= 255 && value == std::floor(value);
     set(parameters.back(), newerMorph ? 0.0 : value);
     if (newerMorph) inactiveMorphs.emplace(key, int(value));
   }
@@ -174,8 +187,17 @@ Patch::Patch(json data) : document(std::move(data)) {
     require(s[key].is_array() && s[key].size() <= max, "invalid array");
     return s[key];
   };
+  // FileSource and sampler setup can allocate random generators. Keep their
+  // count out of the stream used when the engine later clones voice groups.
+  const int voiceSeed = vital::utils::RandomGenerator::next_seed_;
+  const auto& warps = array("custom_warps", waves.size());
   const auto& tables = array("wavetables", waves.size());
   for (size_t i = 0; i < waves.size(); ++i) {
+    auto& curve = engine.getWavetable(i)->spectral_filter;
+    if (i < warps.size()) {
+      checkLine(warps[i]);
+      curve.jsonToState(warps[i]);
+    } else curve.initTriangle();
     auto& w = waves[i];
     w = std::make_unique<WavetableCreator>(engine.getWavetable(i));
     if (i < tables.size()) {
@@ -209,6 +231,7 @@ Patch::Patch(json data) : document(std::move(data)) {
     sample->init();
     s["sample"] = sample->stateToJson();
   }
+  vital::utils::RandomGenerator::next_seed_ = voiceSeed;
   const auto& routes = array("modulations", vital::kMaxModulationConnections);
   for (int i = 0; i < routes.size(); ++i) connect(i, routes[i]);
   engine.updateAllModulationSwitches();
@@ -217,15 +240,6 @@ Patch::Patch(json data) : document(std::move(data)) {
 void Patch::connect(int index, const json& route) {
   const std::string source = route.at("source"), dest = route.at("destination");
   if (source.empty() && dest.empty()) return;
-  // 1.5.x presets may modulate a phase input absent from this engine.
-  // Keep the original slot and its amount, so later routes retain their IDs.
-  if (dest == "osc_1_spectral_morph_phase" || dest == "osc_2_spectral_morph_phase" ||
-      dest == "osc_3_spectral_morph_phase") {
-    require(engine.getModulationSource(source) != nullptr, "unsupported modulation source");
-    if (route.count("line_mapping")) checkLine(route.at("line_mapping"));
-    inactiveRoutes.push_back(index);
-    return;
-  }
   auto* slot = engine.getModulationBank().atIndex(index);
   vital::modulation_change change{};
   change.source = engine.getModulationSource(source);
@@ -285,6 +299,8 @@ void Patch::set(Parameter& p, double value, bool modulation) {
   }
   const float v = p.limit(p.base + p.modulation);
   p.control->set(v);
+  if (p.info.name == "mpe_enabled") mpe = v != 0;
+  if (p.info.name == "pitch_bend_range") bend = v;
   if (p.info.name == "bypass") bypass = v != 0;
   if (p.info.name == "mod_wheel") engine.setModWheelAllChannels(v);
   if (p.info.name == "pitch_wheel") engine.setZonedPitchWheel(v, 0, 15);
@@ -293,6 +309,12 @@ void Patch::set(Parameter& p, double value, bool modulation) {
 std::string Patch::save() {
   auto& s = document.at("settings");
   for (auto& p : parameters) s[p.info.name] = p.base;
+  auto& warps = s["custom_warps"];
+  size_t required = warps.size();
+  for (size_t i = 0; i < waves.size(); ++i)
+    if (s.at("osc_" + std::to_string(i+1) + "_spectral_morph_type") == 13) required = i + 1;
+  while (warps.size() < required)
+    warps.push_back(engine.getWavetable(warps.size())->spectral_filter.stateToJson());
   for (const auto& entry : inactiveMorphs) s[entry.first] = entry.second;
   // Keep the original PCM and wave bytes. Requantising on each save loses detail.
   auto& tables = s["wavetables"];

@@ -1,3 +1,4 @@
+// Modified for Virtual WebCLAP on 19 December 2026. See NOTICE.md.
 /* Copyright 2013-2019 Matt Tytel
  *
  * vital is free software: you can redistribute it and/or modify
@@ -509,6 +510,8 @@ namespace vital {
       ValueDetails::kLinear, false, "%", "Distortion Spread", nullptr },
     { "spectral_morph_type", 0x000407, 0.0, SynthOscillator::kNumSpectralMorphTypes - 1, 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Frequency Morph Type", strings::kSpectralMorphNames },
+    { "spectral_morph_phase", 0x010505, 0.0, 1.0, 0.5, 0.0, 1.0,
+      ValueDetails::kLinear, false, "", "Frequency Morph Phase", nullptr },
     { "spectral_morph_amount", 0x000407, 0.0, 1.0, 0.5, 0.0, 100.0,
       ValueDetails::kLinear, false, "%", "Frequency Morph Amount", nullptr },
     { "spectral_morph_spread", 0x000407, -0.5, 0.5, 0.0, 0.0, 200.0,

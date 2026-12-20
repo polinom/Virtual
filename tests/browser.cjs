@@ -98,12 +98,215 @@ server.listen(0, "127.0.0.1", async () => {
       await require("./studio.cjs")(page)
       return
     }
+    if (process.argv[2] === "assignments") {
+      // Emulate the Web MIDI input device only. The editor and Wasm bridge run unchanged.
+      await page.addInitScript(() => {
+        const input = { id: "test", state: "connected" }
+        window.sendCC = (cc, value) =>
+          input.onmidimessage?.({ currentTarget: input, data: [0xb0, cc, value] })
+        Object.defineProperty(navigator, "requestMIDIAccess", {
+          value: async () => ({ inputs: new Map([[input.id, input]]) }),
+        })
+      })
+    }
     await page.goto(url + "/tests/browser.html")
     const inner = page.frameLocator("iframe").frameLocator("iframe")
     await inner.locator("#keys button").first().waitFor()
     await inner.locator(".knob").first().waitFor()
     await page.screenshot({ path: "build/editor.png" })
+    if (process.argv[2] === "assignments") return await require("./assignments.cjs")(page, inner)
+    if (process.argv[2] === "random") return await require("./random.cjs")(page, inner)
+    if (process.argv[2] === "effects") return await require("./effects.cjs")(page, inner)
+    if (process.argv[2] === "banks") return await require("./banks.cjs")(page, inner)
+    if (process.argv[2] === "filters") {
+      for (const [slot, sounds] of [
+        [0, ["Sine", "Saw", "Triangle"]],
+        [1, ["Square", "Sine", "Pulse Width"]],
+        [2, ["Saw", "Triangle", "Square"]],
+        [3, ["Rose Dust", "White Noise", "Rose Dust"]],
+      ]) {
+        const title = inner.locator(".table-name").nth(slot)
+        await title.click()
+        for (const name of sounds) {
+          await inner.locator(".wt-name").getByText(name, { exact: true }).click()
+          await title.getByText(name, { exact: true }).waitFor({ timeout: 2000 })
+          assert(await inner.locator(".table-picker").isVisible())
+        }
+        await page.keyboard.press("Escape")
+        const doc = await page.evaluate(() => {
+          host.send({ capture: true })
+          return host.messages.at(-1).captured.settings
+        })
+        assert.equal(slot === 3 ? doc.sample.name : doc.wavetables[slot].name, sounds.at(-1))
+      }
+      console.log("PASS: three selections without reopening in all four browsers")
+      await page.setViewportSize({ width: 1536, height: 904 })
+      const filter = inner.locator(".filter-unit"),
+        first = filter.first(),
+        second = filter.last()
+      await first.locator(".power").click()
+      await second.locator(".power").click()
+      await second.locator(".filter-name").click()
+      await inner.locator(".filter-picker").getByText("Formant", { exact: true }).click()
+      await inner.locator(".filter-picker").getByText("AOIE", { exact: true }).click()
+      const spread = second.locator('[data-param="filter_2_formant_spread"]')
+      await spread.waitFor()
+      assert.equal(await second.locator('[data-param="filter_2_keytrack"]').count(), 0)
+      const shape = (box) => box.locator(".response").evaluate((c) => c.toDataURL())
+      const before = await shape(second)
+      await spread.press("End")
+      assert.notEqual(await shape(second), before)
+      await spread.dblclick()
+      await spread.click({ button: "right" })
+      const numeric = inner.locator("input.readout")
+      await numeric.fill("-20")
+      await numeric.press("Enter")
+      assert.equal(await spread.getAttribute("aria-valuetext"), "-20%")
+      await second.locator('[data-param="filter_2_formant_x"]').press("Home")
+      for (const name of ["OSC2", "OSC3", "SMP", "FIL1"])
+        await second.locator(".routing").getByText(name, { exact: true }).click()
+      const keytrack = first.locator('[data-param="filter_1_keytrack"]')
+      const waitParam = (key, v) =>
+        page.waitForFunction(
+          ([key, v]) => {
+            host.send({ capture: true })
+            return host.messages.at(-1).captured.settings[key] === v
+          },
+          [key, v],
+          { timeout: 3000, polling: 75 },
+        )
+      await keytrack.press("End")
+      await waitParam("filter_1_keytrack", 1)
+      const base = await shape(first)
+      await page.evaluate(() => {
+        host.note(72, 0.85)
+        host.render(16384)
+      })
+      await inner.locator(".key.sounding").waitFor()
+      await page.waitForTimeout(120)
+      const high = await shape(first)
+      assert(base !== high, "Key tracking should move the filter response")
+      await keytrack.press("Home")
+      await waitParam("filter_1_keytrack", -1)
+      await page.evaluate(() => {
+        host.render(8192)
+      })
+      await page.waitForTimeout(120)
+      const low = await shape(first)
+      assert(low !== high && low !== base)
+      const settings = () =>
+        page.evaluate(() => {
+          host.send({ capture: true })
+          return host.messages.at(-1).captured.settings
+        })
+      assert.equal((await settings()).filter_1_cutoff, 60)
+      await page.mouse.move(10, 10)
+      await page.waitForTimeout(800)
+      await page.screenshot({ path: "build/filters.png" })
+      await page.evaluate(() => {
+        host.note(72)
+        host.render(48000)
+      })
+      await second.locator(".split-menu").click()
+      const slider = inner.locator(".split-panel input")
+      await slider.press("End")
+      await inner.locator(".split-panel").waitFor({ state: "detached", timeout: 3000 })
+      const doc = await settings()
+      assert.equal(doc.modulations[0].destination, "filter_2_formant_transpose")
+      assert.equal(doc.modulation_1_amount, 1)
+      await second.locator(".split-menu").click()
+      await page.screenshot({ path: "build/stereo-spread.png" })
+      await slider.press("Home", { timeout: 3000 })
+      assert.equal(await slider.inputValue(), "-100")
+      await waitParam("modulation_1_amount", -1)
+      await inner.locator(".split-panel").getByText("Center").click()
+      await waitParam("modulation_1_amount", 0)
+      assert.equal((await settings()).filter_2_formant_spread, doc.filter_2_formant_spread)
+      console.log("PASS: key tracking, formant spread, independent stereo offsets and recall")
+      return
+    }
     if (process.argv[2] === "gestures") return await require("./gestures.cjs")(page, inner)
+    if (process.argv[2] === "panels") {
+      await page.setViewportSize({ width: 1536, height: 904 })
+      const tab = (name) => inner.locator("nav").getByText(name, { exact: true }).click()
+      const capture = async (name) => {
+        await page.mouse.move(10, 10)
+        await page.waitForTimeout(160)
+        await page.screenshot({ path: "build/" + name + ".png" })
+      }
+      const render = () =>
+        page.evaluate(() => {
+          host.render(4800)
+        })
+      await inner.locator(".dots").first().click()
+      await inner.locator(".quantize button").first().click()
+      await inner.getByText("Global Snap").click()
+      await page.keyboard.press("Escape")
+      await inner.locator('[data-param="osc_1_unison_voices"]').press("End")
+      assert.equal(await inner.locator(".mini-voices").first().getAttribute("data-voices"), "16")
+      await inner.locator(".filter-head .power").last().click()
+      await inner.locator(".filter-name").last().click()
+      await inner.locator(".filter-picker").getByText("Comb", { exact: true }).click()
+      await inner.locator(".filter-picker").getByText("Low High Flange+", { exact: true }).click()
+      await inner.locator(".filter-name").last().click()
+      await capture("comb")
+      await page.keyboard.press("Escape")
+      await tab("Effects")
+      await inner.locator(".effect-choice").nth(2).click()
+      await inner.locator(".repeats").waitFor()
+      await capture("delay")
+      await tab("Voice")
+      if (process.env.TEST_PRESET) {
+        await inner.locator("#file").setInputFiles(process.env.TEST_PRESET)
+        await page.waitForTimeout(600)
+        assert(await inner.locator("#notice").isHidden())
+        assert.equal(await inner.locator(".osc-right select").first().inputValue(), "13")
+      }
+      await page.evaluate(() => host.note(60, 0.8))
+      await render()
+      await inner.locator(".envelope.playing").waitFor()
+      await inner.locator(".key.sounding").waitFor()
+      await capture("playing")
+      if (process.env.TEST_PRESET) {
+        const knob = inner.locator('[data-param="osc_1_spectral_morph_amount"]').first()
+        const base = await knob.getAttribute("aria-valuenow")
+        const pointer = () =>
+          knob.evaluate((el) => getComputedStyle(el.querySelector(".face"), "::after").transform)
+        const initial = await pointer()
+        const before = await knob.getAttribute("style")
+        await render()
+        await page.waitForTimeout(180)
+        assert.notEqual(await knob.getAttribute("style"), before)
+        assert.equal(await pointer(), initial)
+        assert.equal(await knob.getAttribute("aria-valuenow"), base)
+      }
+      await tab("Advanced")
+      await render()
+      await capture("advanced")
+      assert.equal(await inner.locator(".adv-row").count(), 3)
+      await inner.getByText("4× (High CPU)").click()
+      await render()
+      await inner.getByText("2× (Recommended)").click()
+      await page.evaluate(() => host.note(60))
+      await render()
+      await tab("Voice")
+      await inner.locator(".table-name").first().click()
+      await inner.getByText("Add files").waitFor()
+      for (const [key, selector] of [
+        ["TEST_TABLE", ".table-name"],
+        ["TEST_SAMPLE", ".sampler .table-name"],
+      ]) {
+        const file = process.env[key]
+        if (!file) continue
+        if (key === "TEST_SAMPLE") await inner.locator(selector).click()
+        const picker = page.waitForEvent("filechooser")
+        await inner.getByText("Add files").click()
+        await (await picker).setFiles(file)
+        await inner.locator(selector).first().getByText(path.parse(file).name, { exact: true }).waitFor()
+      }
+      console.log("PASS: pitch snap, unison, filter picker, delay, live notes, Advanced, oversampling")
+      return
+    }
     if (process.argv[2] === "design") {
       await page.setViewportSize({ width: 1536, height: 904 })
       await page.waitForTimeout(150)
@@ -255,6 +458,7 @@ server.listen(0, "127.0.0.1", async () => {
     await inner.getByLabel("Destination 1", { exact: true }).selectOption({ label: "Osc 1 Pan" })
     await inner.locator(".matrix-row:not(.unused)").waitFor()
     await inner.getByText("Advanced", { exact: true }).click()
+    await inner.locator(".find-param").click()
     await inner.locator("article input[type=search]").fill("osc_1_pan")
     await inner.locator("input[type=number]").fill("0.25")
     await inner.locator("input[type=number]").press("Tab")
