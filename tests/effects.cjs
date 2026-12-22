@@ -58,7 +58,7 @@ module.exports = async (page, inner) => {
   assert(notes.length > 0)
   assert.equal(f[0], 12345)
   for (const i of [17, 19]) assert(Math.abs(f[i] - f[i + 1]) < 0.01)
-  for (const k of ["flanger", "phaser"]) await param(k + "_phase_offset").dblclick()
+  for (const k of ["flanger", "phaser"]) await param(k + "_phase_offset").dblclick({ modifiers: ["Shift"] })
   await drag(param("phaser_blend"), 54, 0)
   assert((await read("phaser_blend")) > 1)
   const reverb = sel('[data-effect="reverb"]')

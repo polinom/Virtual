@@ -77,6 +77,7 @@ namespace strings {
     "Center Drop 12",
     "Center Drop 24",
     "Octave",
+    "Octave + 7",
     "2x Octave",
     "Power Chord",
     "2x Power Chord",
@@ -84,6 +85,7 @@ namespace strings {
     "Minor Chord",
     "Harmonics",
     "Odd Harmonics",
+    "Sub Harmonics",
   };
 
   const std::string kFilterStyleNames[] = {
@@ -329,7 +331,10 @@ namespace strings {
     "Phase Disperse",
     "Shepard Tone",
     "Spectral Time Skew",
-    "Data Compress (inactive)",
+    "Data Compress",
     "Spectral Filter",
+    "Spectral Flanger",
+    "Spectral Phaser",
+    "Spectral Contrast",
   };
 } // namespace strings

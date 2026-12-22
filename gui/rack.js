@@ -52,6 +52,27 @@ const spectrum = Float64Array.from({ length: 601 }, (_, i) => hz(8 + (129 * i) /
 function responseHeight(real, imag) {
   return 0.4 - 0.2 * Math.log10(Math.max(1e-4, real * real + imag * imag))
 }
+// Leave room for handles at the engine limits (MIDI 8..136, +/-15 dB).
+const eqWidth = 144,
+  eqHeight = 42
+const eqFrequencies = Float64Array.from({ length: 901 }, (_, i) => hz((eqWidth * i) / 900))
+
+// DigitalSvf's low, band and high outputs share a second-order denominator.
+// The alternate modes are high pass, notch and low pass and ignore gain.
+function eqResponse(i, cutoff, gain, resonance, pass) {
+  const damping = 1 / (0.5 + 15.5 * resonance ** 3)
+  const amplitude = 10 ** (gain / 20)
+  const center = hz(cutoff) * (pass ? 1 : amplitude ** ((i - 1) / 4))
+  const low = pass ? Number(i !== 0) : i === 0 ? amplitude : 1
+  const high = pass ? Number(i !== 2) : i === 2 ? amplitude : 1
+  const band = pass ? 0 : damping * (i === 1 ? amplitude : Math.sqrt(amplitude))
+  return (frequency) => {
+    const r2 = (frequency / center) ** 2
+    const numerator = (low - high * r2) ** 2 + band ** 2 * r2
+    const denominator = (1 - r2) ** 2 + damping ** 2 * r2
+    return 10 * Math.log10(Math.max(1e-12, numerator / denominator))
+  }
+}
 function flangerHeight(ratio, feedback, mix, i) {
   // Once the comb teeth are too close to resolve, show both extrema.
   const cosine = ratio < 6 ? Math.cos(2 * Math.PI * ratio) : i % 8 < 4 ? 1 : -1
@@ -92,21 +113,22 @@ function stereoResponse(ui, key, color) {
   c.title = "Drag horizontally for Center and vertically for Feedback"
   xy(c, p + "center", p + "feedback")
   c.paintEffect = (meters) => {
-    const mix = value(p + "dry_wet"),
-      fb = value(p + "feedback")
-    const resonance = clamp(Math.sign(fb) * Math.sqrt(Math.abs(fb)), -0.99, 0.99)
-    const blend = phaser ? value(p + "blend") : 0
     ctx.clearRect(0, 0, c.width, c.height)
     ctx.lineWidth = 4
     ctx.lineJoin = "round"
     for (let channel = 1; channel >= 0; --channel) {
+      const read = k => ui.channelValue(k, channel)
+      const mix = read(p + "dry_wet"),
+        fb = read(p + "feedback")
+      const resonance = clamp(Math.sign(fb) * Math.sqrt(Math.abs(fb)), -0.99, 0.99)
+      const blend = phaser ? read(p + "blend") : 0
       const live = meters?.[start + channel]
       const center =
         Number.isFinite(live) && live > (phaser ? -128 : 0)
           ? phaser
             ? hz(live)
             : live
-          : hz(value(p + "center"))
+          : hz(read(p + "center"))
       ctx.beginPath()
       for (let i = 0; i < spectrum.length; i++) {
         const ratio = spectrum[i] / center
@@ -179,17 +201,11 @@ export function rack(ui) {
     card.style.setProperty("--accent", color)
     function plot(keys, draw, base = 1) {
       const c = graph()
-      watch(
-        keys.map((k) => p + k),
-        () =>
-          trace(
-            c,
-            range(201).map((i) => [i / 200, draw(i / 200, ...keys.map((k) => norm(p + k)))]),
-            color,
-            base,
-            0.58,
-          ),
-      )
+      ui.watchStereo(keys.map(k => p + k), (_, normalized, right) => {
+        const args = keys.map(k => normalized(p + k))
+        trace(c, range(201).map(i => [i / 200, draw(i / 200, ...args)]),
+          right ? "#40c4ff" : color, base, right ? 0.18 : 0.58, !right)
+      })
       if (keys.length >= 2) xy(c, p + keys[0], p + keys[1])
       return c
     }
@@ -198,11 +214,11 @@ export function rack(ui) {
       bar.paintEffect = (meters) => {
         const ctx = bar.getContext("2d")
         const pairs = value(p + "voices")
-        const first = 2 ** value(p + "delay_1"),
-          second = 2 ** value(p + "delay_2")
         ctx.clearRect(0, 0, bar.width, bar.height)
         for (let i = 0; i < 4 * pairs; i++) {
           // Each SIMD group carries two stereo pairs in L R L R order.
+          const read = k => ui.channelValue(p + k, i % 2)
+          const first = 2 ** read("delay_1"), second = 2 ** read("delay_2")
           const f = meters?.[i],
             pair = i >> 2
           const t = pair / Math.max(1, pairs - 1)
@@ -212,7 +228,7 @@ export function rack(ui) {
               ? 1 / f
               : (i % 4 < 2 ? first : second) * (1 - t) +
                 ((first + second) * t) / 2 +
-                0.03 * value(p + "mod_depth") * (1 + 0.5 * Math.sin(2 * Math.PI * phase))
+                0.03 * read("mod_depth") * (1 + 0.5 * Math.sin(2 * Math.PI * phase))
           ctx.fillStyle = i % 2 ? "#9273df" : color
           ctx.globalAlpha = 0.44
           ctx.beginPath()
@@ -252,11 +268,18 @@ export function rack(ui) {
               ratio = p + k + "_" + side + "_ratio"
             const half = el("div", side)
             half.title = k + " " + side + " threshold and ratio"
-            watch([threshold, ratio], () => {
-              half.style.setProperty("--edge", 100 * (1 - norm(threshold)) + "%")
-              half.style.opacity = 0.4 + 0.6 * norm(ratio)
+            const other = el("div", side)
+            other.title = half.title
+            ui.watchStereo([threshold, ratio], (_, normalized, right) => {
+              const bar = right ? other : half
+              other.hidden = !right
+              half.style.right = right ? "50%" : "0"
+              bar.style.setProperty("--edge", 100 * (1 - normalized(threshold)) + "%")
+              bar.style.opacity = 0.4 + 0.6 * normalized(ratio)
             })
-            drag(half, (e) => {
+            other.style.left = "50%"
+            other.style.filter = "hue-rotate(38deg)"
+            for (const bar of [half, other]) drag(bar, (e) => {
               const r = box.getBoundingClientRect(),
                 x = norm(ratio),
                 y = norm(threshold)
@@ -267,7 +290,7 @@ export function rack(ui) {
                 },
               }
             })
-            box.append(half)
+            box.append(half, other)
           }
           return box
         }),
@@ -340,8 +363,8 @@ export function rack(ui) {
           const r = chart.getBoundingClientRect()
           return {
             move: (e) => {
-              ui.setNorm(p + n + "_cutoff", (e.clientX - r.x) / r.width)
-              ui.setNorm(p + n + "_gain", 1 - (e.clientY - r.y) / r.height)
+              ui.setNorm(p + n + "_cutoff", clamp((((e.clientX - r.x) / r.width) * eqWidth - 8) / 128))
+              ui.setNorm(p + n + "_gain", clamp(0.5 + ((0.5 - (e.clientY - r.y) / r.height) * eqHeight) / 30))
             },
             end: () => {
               band = n
@@ -352,38 +375,61 @@ export function rack(ui) {
         return dot
       })
       chart.append(canvas, ...dots)
-      watch(
+      ui.watchStereo(
         names.flatMap((n) => ["cutoff", "gain", "resonance", "mode"].map((k) => p + n + "_" + k)),
-        () => {
+        (value, norm, right) => {
           const curves = names.map((n, i) => {
             const q = p + n + "_",
-              a = norm(q + "cutoff"),
-              b = norm(q + "gain"),
-              res = norm(q + "resonance")
-            dots[i].style.left = a * 100 + "%"
-            dots[i].style.top = (1 - b) * 100 + "%"
-            return (x) => {
-              const d = (x - a) * (4 + 12 * res)
-              return value(q + "mode")
-                ? i === 1
-                  ? 0.5 * Math.exp(-d * d)
-                  : clamp(i === 0 ? -d : d)
-                : (0.5 - b) * (i === 1 ? Math.exp(-d * d) : 1 / (1 + Math.exp(i === 0 ? d : -d)))
-            }
+              cutoff = value(q + "cutoff"),
+              gain = value(q + "gain")
+            if (!right) dots[i].style.left = (100 * cutoff) / eqWidth + "%"
+            if (!right) dots[i].style.top = 100 * (0.5 - gain / eqHeight) + "%"
+            return eqResponse(i, cutoff, gain, value(q + "resonance"), value(q + "mode"))
           })
           trace(
             canvas,
-            range(201).map((i) => [i / 200, 0.5 + curves.reduce((y, f) => y + f(i / 200), 0)]),
-            color,
+            Array.from(eqFrequencies, (frequency, i) => [
+              i / (eqFrequencies.length - 1),
+              0.5 - curves.reduce((db, response) => db + response(frequency), 0) / eqHeight,
+            ]),
+            right ? "#40c4ff" : color,
             1,
             0,
+            !right,
           )
         },
       )
       card.append(
         stack(
           stack(
-            row(...names.map((n, i) => toggle(p + n + "_mode", ["╱─", "⌄", "─╲"][i], "switch"))),
+            row(
+              ...names.map((n, i) => {
+                const key = p + n + "_mode",
+                  control = toggle(key, "", "switch")
+                const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+                icon.setAttribute("viewBox", "0 0 28 16")
+                icon.setAttribute("width", "24")
+                const path = document.createElementNS(icon.namespaceURI, "path")
+                path.setAttribute("stroke", "currentColor")
+                path.setAttribute("stroke-width", "2")
+                path.setAttribute("fill", "none")
+                icon.append(path)
+                control.append(icon)
+                watch([key], () => {
+                  const pass = value(key)
+                  control.title = (
+                    pass ? ["High pass", "Notch", "Low pass"] : ["Low shelf", "Bell", "High shelf"]
+                  )[i]
+                  path.setAttribute(
+                    "d",
+                    (pass
+                      ? ["M2 15L10 5L14 8H26", "M2 5H10L14 15L18 5H26", "M2 8H14L18 5L26 15"]
+                      : ["M2 4H10L15 9H26", "M2 10H9L14 3L19 10H26", "M2 9H13L18 4H26"])[i],
+                  )
+                })
+                return control
+              }),
+            ),
             row(
               ...names.map((n) =>
                 button(
@@ -407,7 +453,8 @@ export function rack(ui) {
       const repeats = graph("repeats")
       const style = menu("Mode", "style", ["Mono", "Stereo", "Ping Pong", "Mid Ping Pong"])
       style.querySelector("select").addEventListener("change", refresh)
-      const time = (prefix) => {
+      const time = (prefix, side) => {
+        const value = k => ui.channelValue(k, side)
         const sync = value(prefix + "sync")
         return sync
           ? 2 ** (8 - value(prefix + "tempo")) * (sync === 2 ? 1.5 : sync === 3 ? 2 / 3 : 1)
@@ -430,18 +477,21 @@ export function rack(ui) {
             mode = value(p + "style")
           ctx.clearRect(0, 0, 600, 220)
           ctx.fillStyle = color
-          for (let side = 0; side <= (mode ? 1 : 0); side++) {
-            const dx = clamp(time(side ? p + "aux_" : p) * 40, 7, 600)
+          const split = mode || ["feedback", "dry_wet", "frequency"].some(k => ui.splitValue(p + k))
+          for (let side = 0; side <= (split ? 1 : 0); side++) {
+            const dx = clamp(time(side && mode ? p + "aux_" : p, side) * 40, 7, 600)
+            const feedback = Math.abs(ui.channelValue(p + "feedback", side))
+            const mix = Math.sqrt(ui.channelValue(p + "dry_wet", side))
             for (let j = 0; j < 90 && j * dx < 600; j++) {
               const h =
-                96 * (j === 0 ? 1 : Math.abs(value(p + "feedback")) ** j * Math.sqrt(norm(p + "dry_wet")))
+                96 * (j === 0 ? 1 : feedback ** j * mix)
               if (h < 0.7) break
               const bottom = mode >= 2 ? (side + j) % 2 : side
               ctx.fillRect(
                 j * dx,
-                mode ? (bottom ? 110 : 110 - h) : 110 - h,
+                bottom ? 110 : 110 - h,
                 Math.min(10, dx * 0.56),
-                mode ? h : 2 * h,
+                split ? h : 2 * h,
               )
             }
           }
@@ -504,12 +554,12 @@ export function rack(ui) {
         return { point, cutoff: p + cutoff, gain: p + gain }
       })
       chart.append(tabs)
-      watch(
+      ui.watchStereo(
         shelves.flatMap((s) => [s.cutoff, s.gain]),
-        () => {
+        (value, norm, right) => {
           const [low, high] = shelves.map(({ point, cutoff, gain }) => {
-            point.style.left = "clamp(7px, " + 100 * norm(cutoff) + "%, calc(100% - 7px))"
-            point.style.top = (100 * (1.4 - norm(gain))) / 1.8 + "%"
+            if (!right) point.style.left = "clamp(7px, " + 100 * norm(cutoff) + "%, calc(100% - 7px))"
+            if (!right) point.style.top = (100 * (1.4 - norm(gain))) / 1.8 + "%"
             return { x: norm(cutoff), power: 10 ** (value(gain) / 10) }
           })
           trace(
@@ -521,9 +571,10 @@ export function rack(ui) {
               const db = 10 * Math.log10((((a + low.power) / (1 + a)) * (b + high.power)) / (1 + b))
               return [x, (2.4 - db) / 10.8]
             }),
-            color,
+            right ? "#40c4ff" : color,
             0,
-            0.5,
+            right ? 0.18 : 0.5,
+            !right,
           )
         },
       )
@@ -662,6 +713,7 @@ export function matrix(ui) {
   function choose(i) {
     selected = i
     for (const row of body.children) row.classList.toggle("selected", +row.dataset.slot === i)
+    message({ remapSlot: slots[i].source ? i : -1 })
     remap.replaceChildren(...curve("remap", i, slots[i].line_mapping))
     remap.classList.toggle("blank", !slots[i].source)
   }

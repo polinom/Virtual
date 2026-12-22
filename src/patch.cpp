@@ -157,6 +157,15 @@ Patch::Patch(json data) : document(std::move(data)) {
   require(version.rfind("1.", 0) == 0, "only 1.x presets are supported");
   auto& s = document.at("settings");
   require(s.is_object(), "invalid settings");
+  // The 1.1 stack list inserted Octave + 7 at index 4. Upgrade the
+  // working copy once so edits, reloads and export use the same numbering.
+  if (LoadSave::compareVersionStrings(version, "1.1.0") < 0) {
+    for (int i = 1; i <= 3; ++i) {
+      const auto key = "osc_" + std::to_string(i) + "_stack_style";
+      const double style = s.value(key, 0.0);
+      if (style >= 4 && style <= 10) s[key] = style + 1;
+    }
+  }
   if (s.count("sample") && s.at("sample").count("name"))
     require(s.at("sample").at("name").is_string(), "invalid sample name");
   if (document.count("preset_name")) require(document["preset_name"].is_string(), "invalid name");
@@ -178,7 +187,7 @@ Patch::Patch(json data) : document(std::move(data)) {
     const double value = s.count(key) ? s.at(key).get<double>() : info.default_value;
     require(std::isfinite(value), "invalid parameter");
     const bool newerMorph = key.find("_spectral_morph_type") != std::string::npos &&
-                            (value == vital::SynthOscillator::kDataCompress || value > info.max) && value <= 255 && value == std::floor(value);
+                            value > info.max && value <= 255 && value == std::floor(value);
     set(parameters.back(), newerMorph ? 0.0 : value);
     if (newerMorph) inactiveMorphs.emplace(key, int(value));
   }
@@ -198,6 +207,11 @@ Patch::Patch(json data) : document(std::move(data)) {
       checkLine(warps[i]);
       curve.jsonToState(warps[i]);
     } else curve.initTriangle();
+    // Spectral Flanger and Phaser compensate for the mean of the custom curve.
+    // Compute it once on import, outside the oscillator's render loop.
+    double sum = 0;
+    for (int j = 0; j < curve.resolution(); ++j) sum += curve.getBuffer()[j];
+    engine.getWavetable(i)->sweep_gain = 1.f / std::sqrt(std::max(0.01, sum / curve.resolution()));
     auto& w = waves[i];
     w = std::make_unique<WavetableCreator>(engine.getWavetable(i));
     if (i < tables.size()) {
@@ -309,10 +323,15 @@ void Patch::set(Parameter& p, double value, bool modulation) {
 std::string Patch::save() {
   auto& s = document.at("settings");
   for (auto& p : parameters) s[p.info.name] = p.base;
+  if (LoadSave::compareVersionStrings(document.at("synth_version"), "1.1.0") < 0)
+    for (int i = 1; i <= 3; ++i)
+      if (s.at("osc_" + std::to_string(i) + "_stack_style") >= 4) document["synth_version"] = "1.1.0";
   auto& warps = s["custom_warps"];
   size_t required = warps.size();
   for (size_t i = 0; i < waves.size(); ++i)
-    if (s.at("osc_" + std::to_string(i+1) + "_spectral_morph_type") == 13) required = i + 1;
+    if (const int type = s.at("osc_" + std::to_string(i+1) + "_spectral_morph_type");
+        type >= vital::SynthOscillator::kSpectralFilter && type <= vital::SynthOscillator::kSpectralPhaser)
+      required = i + 1;
   while (warps.size() < required)
     warps.push_back(engine.getWavetable(warps.size())->spectral_filter.stateToJson());
   for (const auto& entry : inactiveMorphs) s[entry.first] = entry.second;

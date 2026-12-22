@@ -224,75 +224,63 @@ export function wavePanel(ui, index) {
   }
   const view = button("", () => change(mode, (value(mode) + 2) % 3), "view-mode")
   view.title = "Change wavetable view"
-  let current
+  let current, right
   const history = []
-  c.preview = (samples) => {
+  c.preview = (samples, other) => {
     if ((!samples || !value(p + "on")) && !current) return
-    current = samples && value(p + "on") && samples.some((v) => v !== 0) ? Array.from(samples) : null
+    current = samples && value(p + "on") ? samples : null
+    right = current ? other : null
     if (current) {
-      history.unshift(current)
+      history.unshift(current.slice())
       if (history.length > 6) history.pop()
     } else history.length = 0
     draw()
   }
-  watch([k, mode], draw)
+  watch([k, mode, p + "on"], () => { if (!current || !value(p + "on")) draw() })
   function draw() {
-    const a = current ?? at(value(k))
+    const ctx = c.getContext("2d")
+    ctx.clearRect(0, 0, c.width, c.height)
+    const enabled = value(p + "on")
+    const a = (enabled && current) || at(value(k))
+    const split = enabled && right && (ui.splitValue(k) || right.some((v, i) => Math.abs(v - a[i]) > 1e-5))
+    const channels = split ? [a, right] : [a]
+    const colors = split ? ["#1de9b6", "#40c4ff"] : ["#ac88ff"]
+    const position = side => ui.channelValue(k, side) / 256
     view.textContent = ["3D", "2D", "SP"][value(mode)]
     if (value(mode) === 1) {
-      c.getContext("2d").clearRect(0, 0, c.width, c.height)
-      for (const [i, row] of history.slice(1).entries())
-        trace(
-          c,
-          row.map((y, j) => [j / (row.length - 1), 0.5 - 0.25 * y]),
-          "rgba(181,148,255," + (0.35 - 0.06 * i) + ")",
-          0.5,
-          0.18,
-          false,
-        )
-      trace(
-        c,
-        a.map((y, i) => [i / (a.length - 1), 0.5 - 0.25 * y]),
-        "#ac88ff",
-        0.5,
-        0.63,
-        false,
-      )
+      const wave = row => Array.from(row, (y, j) => [j / (row.length - 1), 0.5 - 0.25 * y])
+      if (!split) for (const [i, row] of history.slice(1).entries())
+        trace(c, wave(row), "rgba(181,148,255," + (0.35 - 0.06 * i) + ")", 0.5, 0.18, false)
+      channels.forEach((row, side) =>
+        trace(c, wave(row), colors[side], 0.5, enabled ? (split ? 0.3 : 0.63) : 0, false))
     } else if (value(mode) === 0) {
-      const layer = (t, active) => {
-        const data = active ? a : at(t),
-          z = t / 256
-        trace(
-          c,
-          data.map((y, i) => [
-            0.035 + 0.24 * z + (0.68 * i) / (data.length - 1),
-            0.78 - 0.455 * z - 0.128 * y,
-          ]),
-          active ? "#bb99ff" : "#574682",
-          0.78 - 0.455 * z,
-          active ? 0.15 : 0.2,
-          false,
-        )
+      const layer = (data, z, color, alpha) => {
+        trace(c, Array.from(data, (y, i) => [
+          0.035 + 0.24 * z + (0.68 * i) / (data.length - 1),
+          0.78 - 0.455 * z - 0.128 * y,
+        ]), color, 0.78 - 0.455 * z, alpha, false)
       }
-      c.getContext("2d").clearRect(0, 0, c.width, c.height)
-      for (let i = 32; i >= 0; i--) layer(i * 8, false)
-      layer(value(k), true)
+      for (let i = 32; i >= 0; i--) layer(at(i * 8), i / 32, "#574682", 0.2)
+      channels.forEach((row, side) => layer(row, position(side), split ? colors[side] : "#bb99ff", 0.15))
     } else {
-      const ctx = c.getContext("2d")
-      ctx.clearRect(0, 0, c.width, c.height)
-      ctx.fillStyle = "#aa85fa"
-      for (let h = 1; h <= 64; h++) {
-        let x = 0,
-          y = 0
-        a.forEach((v, i) => {
-          const t = (2 * Math.PI * h * i) / a.length
-          x += v * Math.cos(t)
-          y += v * Math.sin(t)
-        })
-        const height = Math.sqrt(Math.hypot(x, y) / a.length) * 280
-        ctx.fillRect((h - 1) * 12, 300 - height, 9, height)
-      }
+      channels.forEach((row, side) => {
+        ctx.fillStyle = colors[side]
+        for (let h = 1; h <= 64; h++) {
+          let x = 0, y = 0
+          row.forEach((v, i) => {
+            const t = (2 * Math.PI * h * i) / row.length
+            x += v * Math.cos(t)
+            y += v * Math.sin(t)
+          })
+          const height = Math.sqrt(Math.hypot(x, y) / row.length) * 280
+          ctx.fillRect((h - 1) * 12 + side * 5, 300 - height, split ? 4 : 9, height)
+        }
+      })
     }
+    if (split) colors.forEach((color, side) => {
+      ctx.fillStyle = color
+      ctx.fillRect(c.width - 24 + side * 12, (1 - position(side)) * (c.height - 10), 10, 10)
+    })
   }
   const pencil = button(
     "",

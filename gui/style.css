@@ -44,8 +44,8 @@ select {
   background: #31353a;
   padding: 6px 9px;
 }
-button:hover,
-select:hover {
+button:hover:not(:where(.is-off *)),
+select:hover:not(:where(.is-off *)) {
   background: #50545b;
   color: white;
 }
@@ -286,8 +286,8 @@ aside .knob {
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.knob:hover span,
-.knob:focus span,
+.knob:hover span:not(:where(.is-off *)),
+.knob:focus span:not(:where(.is-off *)),
 .knob.drag span {
   color: var(--accent);
   font-variant-numeric: tabular-nums;

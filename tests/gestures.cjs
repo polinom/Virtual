@@ -27,7 +27,7 @@ module.exports = async (page, inner) => {
   assert(Math.abs((await read("osc_1_pan")) - 0.4) < 0.015)
   await drag(param("osc_1_pan"), 0, -40, "Control")
   assert(Math.abs((await read("osc_1_pan")) - 0.44) < 0.015)
-  await param("osc_1_pan").dblclick()
+  await param("osc_1_pan").dblclick({ modifiers: ["Shift"] })
   assert.equal(await read("osc_1_pan"), 0)
   await drag(param("osc_1_transpose"), 0, -22, "Shift")
   assert.equal(await read("osc_1_transpose"), 12)

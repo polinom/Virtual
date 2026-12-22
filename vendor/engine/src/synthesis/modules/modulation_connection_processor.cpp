@@ -45,23 +45,36 @@ namespace vital {
 
     std::string bypass_name = "modulation_" + std::to_string(index_ + 1) + "_bypass";
     bypass_ = createBaseControl(bypass_name);
+    const auto prefix = "modulation_" + std::to_string(index_ + 1);
+    ramp_up_ = createBaseControl(prefix + "_ramp_up");
+    ramp_down_ = createBaseControl(prefix + "_ramp_down");
 
     SynthModule::init();
   }
 
   void ModulationConnectionProcessor::process(int num_samples) {
     const Output* source = input(kModulationInput)->source;
-    poly_float modulation_input = source->trigger_value;
-    output(kModulationSource)->buffer[0] = modulation_input;
+    const bool control = isControlRate() || source->isControlRate();
+    const float up = ramp_up_->value(), down = ramp_down_->value();
+    ramping_ = up > -10.f || down > -10.f;
+    if (ramping_) {
+      // -10 disables a direction. Other values encode log2 seconds per full excursion.
+      const float dt = (control ? num_samples : 1) / float(getSampleRate());
+      rise_ = up <= -10.f ? 1.f : dt * std::exp2(-up);
+      fall_ = down <= -10.f ? 1.f : dt * std::exp2(-down);
+    }
+    if (polyphonic_)
+      position_ = utils::maskLoad(position_, poly_float(0.f), getResetMask(kReset));
 
     if (last_destination_scale_ != *destination_scale_)
       modulation_amount_ = 0.0f;
     last_destination_scale_ = *destination_scale_;
 
-    if (isControlRate() || source->isControlRate())
+    if (control)
       processControlRate(source);
     else 
       processAudioRate(num_samples, source);
+    output(kModulationSource)->buffer[0] = position_;
   }
 
   void ModulationConnectionProcessor::processAudioRate(int num_samples, const Output* source) {
@@ -101,7 +114,7 @@ namespace vital {
 
     for (int i = 0; i < num_samples; ++i) {
       current_amount += delta_amount;
-      poly_float modulation_value = modulation_source[i];
+      poly_float modulation_value = advanceRamp(modulation_source[i]);
       dest[i] = (modulation_value + bipolar_offset) * current_amount;
     }
 
@@ -138,7 +151,7 @@ namespace vital {
       current_amount += delta_amount;
       current_power += delta_power;
 
-      poly_float modulation_value = modulation_source[i];
+      poly_float modulation_value = advanceRamp(modulation_source[i]);
       poly_float modulation_shift = modulation_value * polarity_pre_scale - bipolar;
       poly_float modulation_abs = poly_float::abs(modulation_shift);
       poly_mask sign_mask = poly_float::sign_mask(modulation_shift);
@@ -181,7 +194,7 @@ namespace vital {
     for (int i = 0; i < num_samples; ++i) {
       current_amount += delta_amount;
       current_power += delta_power;
-      poly_float modulation_value = modulation_source[i];
+      poly_float modulation_value = advanceRamp(modulation_source[i]);
 
       mono_float resolution = map_generator_->resolution();
       poly_float boost = utils::clamp(modulation_value * resolution, 0.0f, resolution);
@@ -222,7 +235,7 @@ namespace vital {
     mono_float* buffer = map_generator_->getCubicInterpolationBuffer();
     for (int i = 0; i < num_samples; ++i) {
       current_amount += delta_amount;
-      poly_float modulation_value = modulation_source[i];
+      poly_float modulation_value = advanceRamp(modulation_source[i]);
 
       mono_float resolution = map_generator_->resolution();
       poly_float boost = utils::clamp(modulation_value * resolution, 0.0f, resolution);
@@ -249,7 +262,7 @@ namespace vital {
       return;
     }
 
-    poly_float modulation_input = utils::clamp(source->buffer[0], 0.0f, 1.0f);
+    poly_float modulation_input = advanceRamp(utils::clamp(source->buffer[0], 0.0f, 1.0f));
 
     if (!map_generator_->linear()) {
       mono_float* buffer = map_generator_->getCubicInterpolationBuffer();

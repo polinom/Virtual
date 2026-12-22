@@ -46,7 +46,7 @@ with zipfile.ZipFile(dist/"Virtual-Starter.zip", "w") as z:
         z.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
     guide = ["# Virtual Starter", "",
              "Use Import Bank in Virtual to open the ZIP, or extract it and open a .vital file.",
-             "The same sounds are available by clicking the preset name in Virtual 0.3.7.", "",
+             "The same sounds are available by clicking the preset name in Virtual 0.3.14.", "",
              "Tone opens the filter. Shape moves through the wavetable.",
              "Space adds reverb. Tail extends the release.", "",
              "## Listening guide", ""]

@@ -113,7 +113,9 @@ namespace vital {
     force_inline poly_int pulseWidthPhase(poly_int phase, poly_float distortion, poly_int distortion_phase,
                                           const poly_float*, int) {
       poly_float distorted_phase = utils::toFloat(phase) * distortion;
-      poly_float clamped_phase = utils::clamp(distorted_phase, INT_MIN, INT_MAX);
+      // Match ARM saturation. INT_MAX rounds to 2^31 as float, which SSE
+      // converts to INT_MIN, incorrectly silencing the positive pulse tail.
+      poly_float clamped_phase = utils::clamp(distorted_phase, float(INT_MIN), 2147483520.f);
       return utils::toInt(clamped_phase);
     }
     
@@ -508,12 +510,14 @@ namespace vital {
     { 0.25f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
     { 1.0f, 2.0f, 1.0f, 2.0f, 1.0f, 2.0f, 1.0f, 2.0f },
     { 1.0f, 2.0f, 3.0f, 1.0f, 2.0f, 3.0f, 1.0f, 2.0f },
+    { 1.0f, 2.0f, 4.0f, 1.0f, 2.0f, 4.0f, 1.0f, 2.0f },
     { 1.0f, kFifthMult, 2.0f, 1.0f, kFifthMult, 2.0f, 1.0f, kFifthMult },
     { 1.0f, kFifthMult, 2.0f, 2.0f * kFifthMult, 4.0f, 1.0f, kFifthMult, 2.0f },
     { 1.0f, kMajorThirdMult, kFifthMult, 2.0f, 1.0f, kMajorThirdMult, kFifthMult, 2.0f },
     { 1.0f, kMinorThirdMult, kFifthMult, 2.0f, 1.0f, kMinorThirdMult, kFifthMult, 2.0f },
     { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f },
-    { 1.0f, 3.0f, 5.0f, 7.0f, 9.0f, 11.0f, 13.0f, 15.0f }
+    { 1.0f, 3.0f, 5.0f, 7.0f, 9.0f, 11.0f, 13.0f, 15.0f },
+    { 1.f, 0.5f, 1.f/3, 0.25f, 0.2f, 1.f/6, 1.f/7, 0.125f }
   };
 
   SynthOscillator::VoiceBlock::VoiceBlock() : start_sample(0), end_sample(0), total_samples(0),
@@ -791,7 +795,15 @@ namespace vital {
       int last_harmonic = std::max<int>(0, WaveFrame::kWaveformSize * futils::exp2(-bin_shift));
       last_harmonic = std::min(last_harmonic, WaveFrame::kWaveformSize / 2);
 
-      if (voice_block_.spectral_morph == kSpectralFilter) {
+      const auto mode = voice_block_.spectral_morph;
+      if (mode == kDataCompress || mode == kSpectralContrast) {
+        shapeHarmonics(wavetable_data, table_index, fourier_buffer, fourier_transform_.get(), shift,
+                       last_harmonic, mode == kSpectralContrast);
+      } else if (mode == kSpectralFlanger || mode == kSpectralPhaser) {
+        sweepHarmonics(wavetable_data, table_index, fourier_buffer, fourier_transform_.get(), shift,
+                       last_harmonic, wavetable_->spectral_filter, input(kSpectralMorphPhase)->at(0)[i],
+                       mode == kSpectralPhaser, wavetable_->sweep_gain);
+      } else if (mode == kSpectralFilter) {
         filterHarmonics(wavetable_data, table_index, fourier_buffer, fourier_transform_.get(), shift,
                         last_harmonic, wavetable_->spectral_filter, input(kSpectralMorphPhase)->at(0)[i]);
       } else {
@@ -800,19 +812,20 @@ namespace vital {
       }
       wave_buffers_[buffer_index] = ((mono_float*)fourier_buffer) + poly_float::kSize - 1;
 
-      if (wavetable_->request_preview && !phase_update && i == index) {
-        wavetable_->request_preview = false;
-        for (int j = 0; j < 128; ++j)
-          wavetable_->preview[j] = wave_buffers_[buffer_index][1 + j * (Wavetable::kWaveformSize / 128)];
-      }
-
       if (i == index && morph_amount[i] == morph_amount[i + 1] && wave_index[i] == wave_index[i + 1] &&
-          (voice_block_.spectral_morph != kSpectralFilter ||
+          ((mode != kSpectralFilter && mode != kSpectralFlanger && mode != kSpectralPhaser) ||
            input(kSpectralMorphPhase)->at(0)[i] == input(kSpectralMorphPhase)->at(0)[i + 1])) {
         last_buffers_[buffer_index + 1] = wave_buffers_[buffer_index + 1];
         wave_buffers_[buffer_index + 1] = wave_buffers_[buffer_index];
-        return;
+        break;
       }
+    }
+    // Both pointers are ready here, even when the channels share a cycle.
+    if (wavetable_->request_preview && !phase_update) {
+      wavetable_->request_preview = false;
+      for (int ch = 0; ch < 2; ++ch)
+        for (int j = 0; j < 128; ++j)
+          wavetable_->preview[ch][j] = wave_buffers_[index + ch][1 + j * (Wavetable::kWaveformSize / 128)];
     }
   }
   

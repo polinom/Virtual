@@ -112,8 +112,11 @@ namespace vital {
         kPhaseDisperse,
         kShepardTone,
         kSkew,
-        kDataCompress, // reserved for newer presets
+        kDataCompress,
         kSpectralFilter,
+        kSpectralFlanger,
+        kSpectralPhaser,
+        kSpectralContrast,
         kNumSpectralMorphTypes
       };
 
@@ -139,6 +142,7 @@ namespace vital {
         kCenterDropOctave,
         kCenterDropOctave2,
         kOctave,
+        kOctaveAndFifth,
         kOctave2,
         kPowerChord,
         kPowerChord2,
@@ -146,6 +150,7 @@ namespace vital {
         kMinorChord,
         kHarmonicSeries,
         kOddHarmonicSeries,
+        kSubHarmonicSeries,
         kNumUnisonStackTypes
       };
 

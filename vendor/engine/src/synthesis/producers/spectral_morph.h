@@ -83,6 +83,59 @@ namespace vital {
     transformAndWrapBuffer(transform, dest);
   }
 
+  // Virtual: periodic custom curves measured with equal-amplitude partials.
+  // Flanger repeats in harmonic number, Phaser in log2(harmonic number).
+  static void sweepHarmonics(const Wavetable::WavetableData* table, int frame, poly_float* dest,
+                             FourierTransform* transform, float amount, int limit,
+                             LineGenerator& curve, float phase, bool phaser, float gain) {
+    const float rate = phaser ? 0.1f + 0.7f * amount : (1.f + 63.f * amount) / 640.f;
+    auto response = [&](int harmonic) {
+      if (!harmonic) return 0.f;
+      const float x = phase + rate * (phaser ? futils::log2(float(harmonic)) : float(harmonic));
+      return gain * curve.valueAtPhase(x - std::floor(x) + 1.f / curve.resolution());
+    };
+    auto* bins = dest + 1;
+    const int last = std::min(kMaxPolyIndex - 1, limit / 2);
+    for (int i = 0; i <= last; ++i) {
+      const float a = response(2 * i), b = response(2 * i + 1);
+      bins[i] = table->frequency_amplitudes[frame][i] * table->normalized_frequencies[frame][i] *
+                poly_float(a, a, b, b);
+    }
+    for (int i = last + 1; i <= kMaxPolyIndex; ++i) bins[i] = 0.f;
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  static void shapeHarmonics(const Wavetable::WavetableData* table, int frame, poly_float* dest,
+                             FourierTransform* transform, float amount, int limit, bool contrast) {
+    const auto* amps = table->frequency_amplitudes[frame];
+    auto* bins = dest + 1;
+    const int last = std::min(kMaxPolyIndex - 1, limit / 2);
+    const float power = 12.f * (amount - 0.5f);
+    const float denominator = std::expm1(power);
+    auto gain = [&](int h) {
+      if (!h) return 0.f;
+      const float amplitude = amps[h / 2][2 * (h % 2)];
+      if (!contrast) {
+        if (amount == 0.f) return 1.f;
+        // Soft threshold in FFT units, shared by each pair of harmonics.
+        return utils::clamp(6.f + 0.5f * (h / 2) - 1280.f * amount / std::max(amplitude, 1.e-8f), 0.f, 1.f);
+      }
+      // Measured contrast is a mirrored exponential on harmonic-weighted
+      // amplitude. Unity is the pivot, and values above two pass unchanged.
+      const float x = (h + 1) * amplitude * (2.f / Wavetable::kWaveformSize);
+      if (x <= 0.f || x >= 2.f || std::abs(power) < 1.e-5f) return 1.f;
+      const float folded = std::min(x, 2.f - x);
+      const float y = std::expm1(power * folded) / denominator;
+      return (x > 1.f ? 2.f - y : y) / x;
+    };
+    for (int i = 0; i <= last; ++i) {
+      const float a = gain(2 * i), b = gain(2 * i + 1);
+      bins[i] = amps[i] * table->normalized_frequencies[frame][i] * poly_float(a, a, b, b);
+    }
+    for (int i = last + 1; i <= kMaxPolyIndex; ++i) bins[i] = 0.f;
+    transformAndWrapBuffer(transform, dest);
+  }
+
   static void passthroughMorph(const Wavetable::WavetableData* wavetable_data,
                                int wavetable_index, poly_float* dest, FourierTransform* transform,
                                float shift, int last_harmonic, const poly_float* data_buffer) {

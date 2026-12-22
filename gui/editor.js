@@ -91,8 +91,19 @@ let live = {},
 const value = (k) => (painting ? live[k] : undefined) ?? params[k].v
 const clamp = (x, min = 0, max = 1) => Math.max(min, Math.min(max, x))
 const norm = (k) => (value(k) - params[k].min) / (params[k].max - params[k].min)
+const channelValue = (k, right) => (painting && right ? rightLive[k] : undefined) ?? value(k)
+const splitValue = k => painting && Math.abs(rightLive[k] - live[k]) > 0.0001
+// Draw the editable side once. Overlay a second response only for distinct totals.
+function watchStereo(keys, draw) {
+  watch(keys, () => {
+    draw(value, norm, false)
+    if (keys.some(splitValue)) {
+      const read = k => channelValue(k, true)
+      draw(read, k => (read(k) - params[k].min) / (params[k].max - params[k].min), true)
+    }
+  })
+}
 const setNorm = (k, n) => change(k, params[k].min + n * (params[k].max - params[k].min))
-const filterPercent = (k) => /^filter_(1|2|fx)_(keytrack|formant_spread)$/.test(k)
 // Keep typed values in the same units as the effect knob readout.
 const scaled = (factor, unit) => ({ unit, display: (v) => v * factor, raw: (v) => v / factor })
 const exponential = (factor, unit) => ({
@@ -100,6 +111,11 @@ const exponential = (factor, unit) => ({
   display: (v) => factor * 2 ** v,
   raw: (v) => Math.log2(v / factor),
 })
+const rampTime = {
+  unit: " s",
+  display: v => v <= -10 ? 0 : 2 ** v,
+  raw: seconds => seconds <= 0 ? -10 : Math.log2(seconds),
+}
 const milliseconds = exponential(1000, " ms")
 const angle = scaled(360, "°")
 const percent = scaled(100, "%")
@@ -123,23 +139,65 @@ const effectUnits = {
   chorus_delay_1: milliseconds,
   chorus_delay_2: milliseconds,
 }
-function format(k, v) {
-  const units = effectUnits[k]
-  if (units) return +units.display(v).toFixed(3) + units.unit
-  if (/^reverb_.*_gain$/.test(k)) return +v.toFixed(2) + " dB"
-  if (filterPercent(k)) return +(v * 100).toFixed(1) + "%"
-  if (hertz && k.endsWith("_cutoff")) return +(440 * 2 ** ((v - 69) / 12)).toFixed(1) + " Hz"
-  if (k === "voice_tune") return +(v * 100).toFixed(3) + " c"
-  if (k.endsWith("_detune_range")) return v.toFixed(3)
+// One reversible mapping for keyboard entry, hover text and accessibility.
+const frequencyUnits = {
+  unit: " Hz",
+  display: (v) => 440 * 2 ** ((v - 69) / 12),
+  raw: (hz) => 69 + 12 * Math.log2(hz / 440),
+}
+function unitsFor(k) {
+  if (effectUnits[k]) return effectUnits[k]
+  if (/^modulation_\d+_ramp_(up|down)$/.test(k)) return rampTime
+  if (k.endsWith("_cutoff")) return hertz ? frequencyUnits : scaled(1, " st")
+  if (/^filter_(1|2|fx)_(keytrack|formant_spread)$/.test(k)) return percent
+  if (k.endsWith("_frequency")) return exponential(1, " Hz")
+  if (k.endsWith("_voices")) return scaled(k === "chorus_voices" ? 4 : 1, "v")
+  if (k.endsWith("_tune")) return scaled(100, " c")
+  if (k.endsWith("_transpose")) return scaled(1, " st")
+  if (/^osc_\d+_phase$/.test(k)) return angle
+  if (/^env_\d+_(delay|attack|hold|decay|release)$/.test(k))
+    return { unit: " ms", display: v => 1000 * v ** 4, raw: ms => (ms / 1000) ** 0.25 }
+  if (/^(osc_\d+|sample)_level$/.test(k))
+    return { unit: "%", display: v => 100 * v * v, raw: n => Math.sqrt(n / 100) }
+  if (k === "volume") return { unit: " dB", display: v => Math.sqrt(v) - 80, raw: db => Math.max(0, db + 80) ** 2 }
+  if (k.startsWith("macro_control_")) return percent
+  const { unit, factor, offset, scale } = params[k]
+  if (scale === 6) return exponential(factor, " s")
+  if (scale === 2) return {unit, display: v => factor * v * v, raw: v => Math.sqrt(v / factor)}
+  if (scale === 1) return {unit, display: v => (v + offset) * factor, raw: v => v / factor - offset}
+  return scaled(1, "")
+}
+function format(k, v, compact = false) {
   if (k.endsWith("_tempo")) return tempo[v]
-  if (k.endsWith("_frequency")) return +(2 ** v).toFixed(3) + " Hz"
-  if (k.endsWith("_voices")) return k === "chorus_voices" ? 4 * v : v + "v"
-  if (k.endsWith("_unison_detune")) return +(v * v).toFixed(1) + "%"
-  if (k.endsWith("_random_phase")) return Math.round(v * 100) + "%"
-  if (k.endsWith("_phase") && k.startsWith("osc")) return Math.round(v * 360)
-  if (k.endsWith("_tune")) return Math.round(v * 100)
-  if (/^env_\d+_(delay|attack|hold|decay|release)$/.test(k)) return +(v ** 4 * 1000).toFixed(2) + " ms"
-  return String(+v.toFixed(3))
+  const units = unitsFor(k)
+  if (units === rampTime && v <= -10) return "Off"
+  if (k.endsWith("_detune_range")) return v.toFixed(3)
+  const value = units.display(v)
+  if (compact && /^osc_\d+_(phase|transpose|tune)$/.test(k)) return String(Math.round(value))
+  const digits = k.endsWith("_unison_detune") ? 1 : 3
+  return +value.toFixed(digits) + units.unit
+}
+function parseValue(k, text) {
+  const input = text.trim().toLowerCase()
+  if (k.endsWith("_tempo")) {
+    const i = tempo.findIndex(t => t.toLowerCase() === input)
+    if (i >= 0) return i
+  }
+  const units = unitsFor(k)
+  if (units === rampTime && input === "off") return -10
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(.*)$/.exec(input)
+  if (!match) return NaN
+  let n = Number(match[1])
+  const suffix = match[2], unit = units.unit.trim().toLowerCase()
+  if (suffix && suffix !== unit) {
+    if (suffix === "s" && unit === "ms") n *= 1000
+    else if (suffix === "ms" && unit === "s") n /= 1000
+    else if (suffix === "khz" && unit === "hz") n *= 1000
+    else if (k.endsWith("_cutoff") && ["khz","hz"].includes(suffix))
+      return frequencyUnits.raw(n * (suffix === "khz" ? 1000 : 1))
+    else return NaN
+  }
+  return units.raw(n)
 }
 function drag(node, start) {
   node.style.touchAction = "none"
@@ -160,67 +218,99 @@ function drag(node, start) {
 }
 const popup = el("output", "readout")
 document.body.append(popup)
-let hide
-function tip(node, label) {
+let hide, hover, owner
+function dismiss() {
   clearTimeout(hide)
-  const r = node.getBoundingClientRect(),
-    z = Number(document.body.style.zoom)
+  clearTimeout(hover)
+  popup.hidden = true
+  owner = null
+}
+function positionReadout(field, node) {
+  const r = node.getBoundingClientRect(), z = Number(document.body.style.zoom) || 1
+  const half = field.offsetWidth / 2 + 4
+  field.style.left = clamp((r.x + r.width / 2) / z, half, innerWidth / z - half) + "px"
+  const above = r.top / z - field.offsetHeight - 5
+  field.style.top = (above < 0 ? r.bottom / z + 5 : above) + "px"
+}
+function tip(node, label, sticky = false) {
+  dismiss()
+  if (!node.isConnected || $("input.readout")) return
+  owner = node
   popup.textContent = label
-  popup.style.left = clamp((r.x + r.width / 2) / z, 50, innerWidth / z - 50) + "px"
-  popup.style.top = Math.max(0, r.top / z - 23) + "px"
   popup.hidden = false
-  hide = setTimeout(() => (popup.hidden = true), 750)
+  positionReadout(popup, node)
+  if (!sticky) hide = setTimeout(dismiss, 900)
 }
 popup.hidden = true
 function enter(node, k) {
-  const p = params[k],
-    field = el("input", "readout")
-  const r = node.getBoundingClientRect(),
-    z = Number(document.body.style.zoom)
-  field.type = "number"
-  field.step = "any"
-  const scale = filterPercent(k) ? 100 : 1
-  const units = effectUnits[k]
-  field.value = +(units ? units.display(p.v) : p.v * scale).toFixed(6)
-  field.style.left = clamp((r.x + r.width / 2) / z, 50, innerWidth / z - 50) + "px"
-  field.style.top = r.top / z + "px"
+  dismiss()
+  $("input.readout")?.blur()
+  const p = params[k], field = el("input", "readout")
+  field.type = "text"
+  field.value = format(k, p.v)
+  const original = field.value
   field.setAttribute("aria-label", "Enter " + p.name)
   document.body.append(field)
+  positionReadout(field, node)
   field.onkeydown = (e) => {
-    if (e.key === "Escape") field.remove()
-    if (e.key === "Enter") field.blur()
+    e.stopPropagation()
+    if (e.key === "Escape") {
+      field.onblur = null
+      field.remove()
+      node.focus()
+    } else if (e.key === "Enter") {
+      if (!Number.isFinite(parseValue(k, field.value))) {
+        field.setAttribute("aria-invalid", "true")
+        field.select()
+      } else {
+        field.blur()
+        node.focus()
+      }
+    }
   }
+  field.oninput = () => field.removeAttribute("aria-invalid")
   field.onblur = () => {
-    if (field.isConnected) change(k, units ? units.raw(field.valueAsNumber) : field.valueAsNumber / scale)
+    if (field.value !== original && p === params[k]) change(k, parseValue(k, field.value))
     field.remove()
   }
+  field.focus()
   field.select()
 }
-// The handle marks the editable value. Only the arc outside it moves.
-// Where both channels travel over the same part of the arc, draw it once.
+function valueGestures(node, k) {
+  node.onpointerenter = () => {
+    if (!params[k] || node.closest(".is-off, .dim")) return
+    clearTimeout(hover)
+    hover = setTimeout(() => tip(node, format(k, params[k].v), true), 240)
+  }
+  node.onpointerleave = () => {
+    clearTimeout(hover)
+    if (owner === node && !node.classList.contains("drag")) dismiss()
+  }
+  node.ondblclick = (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!params[k]) return
+    if (e.shiftKey) {
+      change(k, params[k].def)
+      tip(node, format(k, params[k].v))
+    } else enter(node, k)
+  }
+}
+// Leave the base pointer in place. Separate radii keep both excursions
+// visible even when they move in the same direction from the base.
 function knobMeter(node, k, base) {
   const { min, max } = params[k]
-  if (live[k] === undefined) {
-    node.style.removeProperty("--meter")
-    return
+  const split = splitValue(k)
+  node.classList.toggle("stereo-meter", split)
+  const draw = (property, total, color) => {
+    if (total === undefined) return node.style.removeProperty(property)
+    const end = clamp((total - min) / (max - min))
+    const from = 270 * Math.min(base, end), to = 270 * Math.max(base, end)
+    node.style.setProperty(property,
+      `conic-gradient(from 225deg, transparent 0 ${from}deg, ${color} ${from}deg ${to}deg, transparent ${to}deg)`)
   }
-  const left = clamp((live[k] - min) / (max - min)),
-    right = clamp(((rightLive[k] ?? live[k]) - min) / (max - min))
-  const stops = []
-  const add = (color, a, b) => {
-    if (b > a) stops.push(color + " " + 270 * a + "deg " + 270 * b + "deg")
-  }
-  const low = Math.min(left, right),
-    high = Math.max(left, right)
-  const first = left < right ? "#1de952" : "#1dc2e9",
-    last = left < right ? "#1dc2e9" : "#1de952"
-  add("transparent", 0, Math.min(low, base))
-  add("#1de9b6", base, low)
-  add(first, low, Math.min(base, high))
-  add(last, Math.max(base, low), high)
-  add("#1de9b6", high, base)
-  add("transparent", Math.max(high, base), 360 / 270)
-  node.style.setProperty("--meter", "conic-gradient(from 225deg," + stops.join(",") + ")")
+  draw("--meter", live[k], "#1de9b6")
+  draw("--right-meter", split ? rightLive[k] : undefined, "#40c4ff")
 }
 function control(node, k, axis = "dial", draw = () => {}) {
   const p = params[k]
@@ -232,8 +322,15 @@ function control(node, k, axis = "dial", draw = () => {}) {
   node.setAttribute("aria-valuemax", p.max)
   node.setAttribute("aria-orientation", axis === "x" ? "horizontal" : "vertical")
   const rotary = node.classList.contains("knob")
+  const track = node.classList.contains("track")
   watch([k], () => {
-    const f = rotary ? (p.v - p.min) / (p.max - p.min) : norm(k)
+    const f = rotary || track ? (p.v - p.min) / (p.max - p.min) : norm(k)
+    if (track) {
+      node.classList.toggle("metering", painting && live[k] !== undefined)
+      node.classList.toggle("stereo-meter", splitValue(k))
+      node.style.setProperty("--left", norm(k))
+      node.style.setProperty("--right", (channelValue(k, true) - p.min) / (p.max - p.min))
+    }
     if (rotary) {
       knobMeter(node, k, f)
       if (painting) return
@@ -305,18 +402,16 @@ function control(node, k, axis = "dial", draw = () => {}) {
     e.preventDefault()
     e.stopPropagation()
   }
-  node.ondblclick = () => {
-    change(k, p.def)
-    show()
-  }
+  valueGestures(node, k)
   node.oncontextmenu = (e) => {
     e.preventDefault()
-    enter(node, k)
+    // macOS sends contextmenu during Ctrl-drag for fine adjustment.
+    if (!node.classList.contains("drag")) enter(node, k)
   }
   return node
 }
 function knob(k, label = "") {
-  const node = group("knob", group("face", el("i", "mod-arc")))
+  const node = group("knob", group("face", el("i", "mod-arc"), el("i", "right-arc")))
   if (label) node.append(el("span", "", label))
   return control(node, k)
 }
@@ -324,10 +419,10 @@ function number(k, label) {
   const text = el("div", "digits")
   const node = group("number", text)
   if (label) node.append(el("span", "caption", label))
-  return control(node, k, "dial", (v) => (text.textContent = format(k, v)))
+  return control(node, k, "dial", (v) => (text.textContent = format(k, v, true)))
 }
 function slider(k, vertical = false) {
-  return control(group("track" + (vertical ? " vertical" : ""), el("i")), k, vertical ? "y" : "x")
+  return control(group("track" + (vertical ? " vertical" : ""), el("i"), el("b", "left-position"), el("b", "right-position")), k, vertical ? "y" : "x")
 }
 function toggle(k, label = "", cls = "power", after) {
   const node = button(
@@ -348,7 +443,6 @@ function choice(k, values, after) {
     change(k, i)
     after?.()
   })
-  if (k.endsWith("spectral_morph_type")) node.options[12].disabled = true
   if (unsupported) {
     const option = new Option("Inactive " + unsupported, "inactive")
     option.disabled = true
@@ -372,7 +466,6 @@ function arrows(center, step) {
 function cycle(k, options, after) {
   return arrows(choice(k, options, after), (d) => {
     let next = (value(k) + d + options.length) % options.length
-    if (k.endsWith("spectral_morph_type") && next === 12) next += d
     change(k, next)
     after?.()
   })
@@ -437,6 +530,7 @@ function trace(c, points, color = "#00f9dc", baseline = 1, alpha = 0.38, clear =
   }
 }
 function xy(c, kx, ky) {
+  c.dataset.dropParam = kx
   drag(c, (e, r) => {
     let x = e.clientX,
       y = e.clientY
@@ -674,102 +768,89 @@ function formantResponse(bands, note) {
 // Log-frequency previews. The signal itself runs through the engine's filters.
 function response(p) {
   const c = graph("response", 900, 255),
-    get = (k) => value(p + k),
-    model = get("model")
+    model = value(p + "model")
   const x = p + (model === 5 ? "formant_x" : "cutoff"),
     y = p + (model === 5 ? "formant_y" : "resonance")
   xy(c, x, y)
   const split = stereoSplit(p, model === 5)
-  watch(
-    [
-      x,
-      y,
-      ...(split.row >= 0 ? [split.amount] : []),
-      ...[
-        "keytrack",
-        "blend",
-        "mix",
-        "style",
-        "drive",
-        "blend_transpose",
-        "formant_transpose",
-        "formant_spread",
-        "formant_resonance",
-      ].map((k) => p + k),
-    ],
-    () => {
-      const cut = norm(x),
-        q = norm(y),
-        blend = get("blend"),
-        style = get("style")
+  const keys = [x, y, ...["keytrack", "blend", "mix", "style", "drive", "blend_transpose",
+    "formant_transpose", "formant_spread", "formant_resonance"].map(k => p + k)]
+  watch([...keys, ...(split.row >= 0 ? [split.amount] : [])], () => {
+    // Only synthesize an idle preview for the dedicated spread shortcut.
+    // During playback both totals already include every Matrix contribution.
+    const metered = painting && rightLive[split.destination] !== undefined
+    const half = !metered && split.row >= 0 && split.compatible ? (12 * value(split.amount)) / split.depth : 0
+    const stereo = painting && keys.some(k => Math.abs(rightLive[k] - live[k]) > 0.0001)
+    function plot(offset, overlay) {
+      const read = k => (overlay && painting ? rightLive[k] : undefined) ?? value(k)
+      const get = k => read(p + k)
+      const normalized = k => (read(k) - params[k].min) / (params[k].max - params[k].min)
+      const cut = normalized(x), q = normalized(y), blend = get("blend"), style = get("style")
       const bell = (v, width) => Math.exp(-((v / width) ** 2))
-      const tilt = norm(p + "blend_transpose") - 0.5
+      const tilt = normalized(p + "blend_transpose") - 0.5
       const bands = model === 5 ? formantBands(get) : null
-      const half = split.row >= 0 && split.compatible ? (12 * value(split.amount)) / split.depth : 0
-      const leftLive = painting && live[split.destination] !== undefined
-      function plot(offset, overlay) {
-        const points = range(901).map((i) => {
-          const t = i / 900,
-            d = t - cut - offset / 128,
-            r = 2 ** (d * 10.67)
-          let y
-          if (model === 6) {
-            const cycle = Math.min(52, r * (style >= 3 ? 2 ** (tilt * 3) : 1))
-            const phase = Math.PI * cycle
-            const comb =
-              style % 3 === 0
-                ? 1 / (1 + 35 * Math.sin(phase) ** 2)
-                : Math.log10(0.03 + Math.abs(style % 3 === 1 ? Math.cos(phase) : Math.sin(phase)))
-            const fade = 1 / (1 + 0.07 * cycle)
+      const drive = normalized(p + "drive"), mix = get("mix")
+      const points = range(901).map((i) => {
+        const t = i / 900,
+          d = t - cut - offset / 128,
+          r = 2 ** (d * 10.67)
+        let y
+        if (model === 6) {
+          const cycle = Math.min(52, r * (style >= 3 ? 2 ** (tilt * 3) : 1))
+          const phase = Math.PI * cycle
+          const comb =
+            style % 3 === 0
+              ? 1 / (1 + 35 * Math.sin(phase) ** 2)
+              : Math.log10(0.03 + Math.abs(style % 3 === 1 ? Math.cos(phase) : Math.sin(phase)))
+          const fade = 1 / (1 + 0.07 * cycle)
+          y =
+            0.51 -
+            (style % 3 === 0 ? comb * 0.42 : comb * 0.59) * (0.55 + q) * fade +
+            (style >= 3
+              ? 0.08 * Math.sin(phase * 0.2 + blend * 3)
+              : 0.35 * Math.max(0, (t - 0.6 - tilt) * (1 - blend))) -
+            0.17 * bell(d + 0.33, 0.13)
+        } else if (model === 5) {
+          y = formantResponse(bands, 8 + t * 128 - offset)
+        } else if (model === 7) {
+          const phase = 12 * Math.atan(r) + (style * Math.PI) / 2
+          y =
+            0.51 -
+            (0.3 + 0.4 * q) * Math.log10(0.035 + Math.abs(Math.cos(phase))) +
+            0.16 * (blend - 1) * Math.sin(phase)
+        } else {
+          const slope = [2.1, 2.65, 3.3, 2.35, 2.9][model] * (style === 1 ? 1.8 : 1)
+          const low = Math.max(0, d) * slope,
+            high = Math.max(0, -d) * slope
+          const peak = bell(d, 0.055 - 0.027 * q) * (0.1 + 0.22 * q) * (1 + model * 0.09)
+          const band = (low + high) * 0.9
+          y =
+            0.52 +
+            (blend < 1 ? low * (1 - blend) + band * blend : high * (blend - 1) + band * (2 - blend)) -
+            peak
+          if (model === 4) y = style === 0 ? 0.45 + 0.38 / (1 + r * r) - peak : 0.51 + high - peak
+          else if (style === 2)
             y =
-              0.51 -
-              (style % 3 === 0 ? comb * 0.42 : comb * 0.59) * (0.55 + q) * fade +
-              (style >= 3
-                ? 0.08 * Math.sin(phase * 0.2 + blend * 3)
-                : 0.35 * Math.max(0, (t - 0.6 - tilt) * (1 - blend))) -
-              0.17 * bell(d + 0.33, 0.13)
-          } else if (model === 5) {
-            y = formantResponse(bands, 8 + t * 128 - offset)
-          } else if (model === 7) {
-            const phase = 12 * Math.atan(r) + (style * Math.PI) / 2
-            y =
-              0.51 -
-              (0.3 + 0.4 * q) * Math.log10(0.035 + Math.abs(Math.cos(phase))) +
-              0.16 * (blend - 1) * Math.sin(phase)
-          } else {
-            const slope = [2.1, 2.65, 3.3, 2.35, 2.9][model] * (style === 1 ? 1.8 : 1)
-            const low = Math.max(0, d) * slope,
-              high = Math.max(0, -d) * slope
-            const peak = bell(d, 0.055 - 0.027 * q) * (0.1 + 0.22 * q) * (1 + model * 0.09)
-            const band = (low + high) * 0.9
+              0.5 +
+              0.52 * bell(d, 0.045) -
+              peak * 0.4 +
+              (blend < 1 ? low * (1 - blend) : high * (blend - 1))
+          else if (style === 3) y = 0.5 + 0.56 * bell(Math.abs(d) - 0.035 - 0.09 * blend, 0.026) - peak
+          else if (style === 4)
             y =
               0.52 +
-              (blend < 1 ? low * (1 - blend) + band * blend : high * (blend - 1) + band * (2 - blend)) -
-              peak
-            if (model === 4) y = style === 0 ? 0.45 + 0.38 / (1 + r * r) - peak : 0.51 + high - peak
-            else if (style === 2)
-              y =
-                0.5 +
-                0.52 * bell(d, 0.045) -
-                peak * 0.4 +
-                (blend < 1 ? low * (1 - blend) : high * (blend - 1))
-            else if (style === 3) y = 0.5 + 0.56 * bell(Math.abs(d) - 0.035 - 0.09 * blend, 0.026) - peak
-            else if (style === 4)
-              y =
-                0.52 +
-                band * Math.max(0, 1 - blend) +
-                0.52 * Math.max(0, blend - 1) * bell(d, 0.05) -
-                peak * (2 - blend)
-            y -= 0.06 * norm(p + "drive")
-          }
-          return [t, clamp(0.52 + (y - 0.52) * get("mix"), 0.02, 1.1)]
-        })
-        trace(c, points, overlay ? "#ffd28c" : "#ffac35", 1, overlay ? 0.18 : 0.48, !overlay)
-      }
-      plot(leftLive ? 0 : half, false)
-      if (half) plot(leftLive ? -2 * half : -half, true)
-    },
-  )
+              band * Math.max(0, 1 - blend) +
+              0.52 * Math.max(0, blend - 1) * bell(d, 0.05) -
+              peak * (2 - blend)
+          y -= 0.06 * drive
+        }
+        return [t, clamp(0.52 + (y - 0.52) * mix, 0.02, 1.1)]
+      })
+      trace(c, points, overlay ? "#ffd28c" : "#ffac35", 1, overlay ? 0.18 : 0.48, !overlay)
+    }
+    plot(half, false)
+    if (half || stereo) plot(-half, true)
+  })
   return group(
     "filter-response",
     group(
@@ -813,7 +894,9 @@ function filter(i) {
     ),
     ...filterKnobs(p),
   )
-  return group("unit filter-unit", head, response(p), bottom)
+  const unit = group("unit filter-unit", head, response(p), bottom)
+  watch([p + "on"], () => unit.classList.toggle("is-off", !value(p + "on")))
+  return unit
 }
 function showPopup(anchor, node, beside = false, event) {
   document.querySelector(".popup")?.remove()
@@ -896,10 +979,11 @@ function unison(p, mini = false) {
         ctx.clearRect(0, 0, c.width, c.height)
         if (voices <= 2) return
         const pairs = Math.ceil(voices / 2)
-        ctx.fillStyle = "#b18bff"
         rows.forEach(([base, spread, scale], row) => {
-          for (let channel = 0; channel < 2; channel++) {
-            const read = (k) => (channel && painting ? (rightLive[p + k] ?? value(p + k)) : value(p + k))
+          const split = splitValue(p + base) || splitValue(p + spread)
+          for (let channel = 0; channel < (split ? 2 : 1); channel++) {
+            ctx.fillStyle = split ? (channel ? "#40c4ff" : "#1de9b6") : "#b18bff"
+            const read = k => channelValue(p + k, channel)
             for (let i = 0; i < pairs; i++) {
               const t = (2 * i) / (pairs - 1)
               const x = clamp((read(base) + read(spread) * t) / scale)
@@ -954,6 +1038,7 @@ function oscillator(i) {
     rail(k + "on", sam ? "SMP" : "OSC " + i),
     left,
   )
+  watch([k + "on"], () => node.classList.toggle("is-off", !value(k + "on")))
   if (sam)
     node.append(
       samplePanel(ui()),
@@ -984,8 +1069,11 @@ function oscillator(i) {
       "Phase Disperse",
       "Shepard Tone",
       "Spectral Time Skew",
-      "Data Compress (unavailable)",
+      "Data Compress",
       "Spectral Filter",
+      "Spectral Flanger",
+      "Spectral Phaser",
+      "Spectral Contrast",
     ]
     const others = [1, 2, 3].filter((n) => n !== i)
     const warp = [
@@ -1045,6 +1133,9 @@ function ui() {
     trace,
     xy,
     watch,
+    watchStereo,
+    channelValue,
+    splitValue,
     render,
     change,
     value,
@@ -1379,7 +1470,16 @@ function curve(asset, index, original) {
       pick(current + d),
     ),
   )
-  if (asset === "remap") tools.prepend(el("b", "", "Mod Remap " + (index + 1)))
+  if (asset === "remap") {
+    tools.prepend(el("b", "", "Mod Remap " + (index + 1)))
+    for (const direction of ["up", "down"]) {
+      const k = "modulation_" + (index + 1) + "_ramp_" + direction
+      const text = el("span")
+      const node = group("ramp-time", el("span", "", "Ramp " + direction), text)
+      node.title = "Full-range travel time in seconds · Enter to type · Shift-double-click to switch off"
+      tools.append(control(node, k, "dial", v => text.textContent = format(k, v, true)))
+    }
+  }
   paint()
   return [tools, box]
 }
@@ -1396,16 +1496,34 @@ const assignments = createAssignments({
   prettify,
   warn,
 })
+const destinationOf = node => node.dataset.param ?? node.dataset.dropParam
+function markTargets(source) {
+  const available = new Set(patch.targets)
+  for (const row of patch.routes)
+    if (row.source === source) available.delete(row.destination)
+  if (patch.routes.filter(row => row.source).length >= 64) available.clear()
+  for (const node of document.querySelectorAll("[data-param], [data-drop-param]"))
+    if (available.has(destinationOf(node))) node.classList.add("assignable")
+}
+function clearTargets() {
+  for (const node of document.querySelectorAll(".assignable")) node.classList.remove("assignable", "drop")
+  $(".link-marker")?.remove()
+}
 function source(k, label, extra = "", click = () => {}) {
   const b = button(label, click, "source " + extra)
   b.dataset.source = k
   b.title = "Drag " + prettify(k) + " onto a control"
   drag(b, (e) => {
     let target, marker
+    b.onpointercancel = () => {
+      target = null
+      clearTargets()
+    }
     return {
       move: (m) => {
         if (!marker && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 4) return
         if (!marker) {
+          markTargets(k)
           marker = el("div", "link-marker", label || prettify(k))
           document.body.append(marker)
         }
@@ -1413,8 +1531,7 @@ function source(k, label, extra = "", click = () => {}) {
         marker.style.left = m.clientX / z + 6 + "px"
         marker.style.top = m.clientY / z + 6 + "px"
         target?.classList.remove("drop")
-        target = document.elementFromPoint(m.clientX, m.clientY)?.closest("[data-param]")
-        if (!patch.targets.includes(target?.dataset.param)) target = null
+        target = document.elementFromPoint(m.clientX, m.clientY)?.closest(".assignable")
         target?.classList.add("drop")
       },
       end: () => {
@@ -1423,14 +1540,15 @@ function source(k, label, extra = "", click = () => {}) {
           b.addEventListener("click", stop, { capture: true, once: true })
           setTimeout(() => b.removeEventListener("click", stop, true), 0)
         }
-        marker?.remove()
-        if (!target) return
-        target.classList.remove("drop")
-        const dest = target.dataset.param
+        b.onpointercancel = null
+        if (marker) clearTargets()
+        if (!target?.isConnected) return
+        const dest = destinationOf(target)
         if (patch.routes.some((r) => r.source === k && r.destination === dest)) return
         const route = range(64).find((i) => !patch.routes[i]?.source)
         if (route == null) return warn("All modulation slots are in use.")
-        message({ route, source: k, destination: dest, amount: norm(dest) > 0.75 ? -0.25 : 0.25 })
+        const amount = norm(dest) > 0.75 ? -0.25 : 0.25
+        message({ route, source: k, destination: dest, amount, stereoSplit: k === "stereo" })
       },
     }
   })
@@ -1613,6 +1731,7 @@ function advanced() {
       "Center Drop 12",
       "Center Drop 24",
       "Octave",
+      "Octave + 7",
       "2x Octave",
       "Power Chord",
       "2x Power Chord",
@@ -1620,6 +1739,7 @@ function advanced() {
       "Minor Chord",
       "Harmonics",
       "Odd Harmonics",
+      "Sub Harmonics",
     ])
     const controls = column(
       "Unison",
@@ -1787,12 +1907,15 @@ let effectMeters
 function render() {
   if (!patch) return
   $(".popup")?.remove()
+  dismiss()
+  clearTargets()
   watchers.clear()
   const y = article.scrollTop
   article.className = page.toLowerCase() + (page === "Advanced" && showParams ? " searching" : "")
   article.replaceChildren(
     ...{ Voice: voice, Effects: () => rack(ui()), Matrix: () => matrix(ui()), Advanced: advanced }[page](),
   )
+  if (page !== "Matrix") message({ remapSlot: -1 })
   const analyzing = !!article.querySelector(".analysis-wave")
   if (analyzing !== analysisEnabled) {
     analysisEnabled = analyzing
@@ -1830,8 +1953,13 @@ function warn(error) {
   $("#notice").hidden = false
 }
 $("#notice").onclick = () => ($("#notice").hidden = true)
+valueGestures($("#volume"), "volume")
+$("#volume").removeAttribute("title")
 $("#volume").oninput = (e) => {
-  if (patch) change("volume", +e.target.value)
+  if (patch) {
+    change("volume", +e.target.value)
+    tip(e.target, format("volume", params.volume.v))
+  }
 }
 function release() {
   if (!held) return
@@ -1890,7 +2018,7 @@ window.addEventListener("message", (e) => {
     return
   }
   if (
-    (e.data.byteLength === rightPcm * 4 || e.data.byteLength === (rightPcm + 2049) * 4) &&
+    (e.data.byteLength === rightPcm * 4 || e.data.byteLength === (rightPcm + 1) * 4 || e.data.byteLength === (rightPcm + 2049) * 4) &&
     new DataView(e.data).getFloat32(0, true) === 12345
   ) {
     if (patch && !document.hidden) paintFrame(new Float32Array(e.data))
@@ -1926,7 +2054,11 @@ window.addEventListener("message", (e) => {
   patch = obj
   assignments.sync(patch.routes)
   params = Object.fromEntries(
-    obj.params.map(([key, id, v, min, max, def, step, name]) => [key, { id, v, min, max, def, step, name }]),
+    obj.params.map(([key, id, v, min, max, def, step, name, label, factor, offset, scale]) => {
+      const suffix = label.trim().replace("semitones", "st").replace("secs", "s")
+      const unit = suffix && suffix !== "%" ? " " + suffix : suffix
+      return [key, { id, v, min, max, def, step, name, unit, factor, offset, scale }]
+    }),
   )
   render()
 })
@@ -1964,7 +2096,9 @@ function drawRandom(canvas) {
 }
 const rightRoutes = 640 + 2048
 const rightRandom = rightRoutes + 64
-const rightPcm = rightRandom + 4
+const rightLfoPhase = rightRandom + 4
+const rightWaves = rightLfoPhase + 8
+const rightPcm = rightWaves + 384
 function updateRandom(frame, voices) {
   for (const [i, history] of randomHistory.entries()) {
     const source = "random_" + (i + 1)
@@ -2021,7 +2155,9 @@ function paintFrame(frame) {
   try {
     for (const fn of callbacks) fn()
     document.querySelectorAll(".wavetable").forEach((c, i) => {
-      c.preview(voices ? frame.subarray(256 + i * 128, 384 + i * 128) : null)
+      const start = rightWaves + i * 128
+      c.preview(voices ? frame.subarray(256 + i * 128, 384 + i * 128) : null,
+        voices ? frame.subarray(start, start + 128) : null)
     })
     const phase = (v) => clamp((v % 1) / 0.9)
     const play = (node, position) => {
@@ -2029,7 +2165,17 @@ function paintFrame(frame) {
       node.classList.toggle("playing", !!voices && position > 0)
       node.style.setProperty("--position", 100 * clamp(position) + "%")
     }
-    play($(".shape .curve"), phase(frame[85 + 2 * (lfo - 1)]))
+    if (frame.length === rightPcm + 1) play($(".remap .curve"), frame[rightPcm])
+    const curve = $(".shape .curve")
+    if (curve) {
+      const left = phase(frame[85 + 2 * (lfo - 1)])
+      const right = phase(frame[rightLfoPhase + lfo - 1])
+      const split = !!voices && Math.abs(left - right) > 0.0001
+      play(curve, left)
+      if (split) curve.classList.add("playing")
+      curve.classList.toggle("split-phase", split)
+      curve.style.setProperty("--right-position", 100 * right + "%")
+    }
     play($(".sampler .wave-panel"), phase(frame[104]))
     const state = frame[73 + 2 * (env - 1)]
     const t = ["delay", "attack", "hold", "decay", "release"].reduce(
@@ -2059,7 +2205,7 @@ function paintFrame(frame) {
   })
   library.draw(pcm.subarray(-256), frame[4])
   const scope = $(".analysis-wave")
-  if (scope && frame.length > rightPcm)
+  if (scope && frame.length === rightPcm + 2049)
     queueAnalysis(scope, pcm, frame.subarray(rightPcm, -1), frame[1], active, frame.at(-1))
 }
 

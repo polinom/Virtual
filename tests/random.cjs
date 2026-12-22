@@ -27,7 +27,7 @@ module.exports = async (page, inner) => {
   await chart.evaluate(() => {
     window.framesSeen = []
     window.addEventListener("message", (e) => {
-      if (e.data?.byteLength !== 2756 * 4) return
+      if (e.data?.byteLength !== 3148 * 4) return
       const f = new Float32Array(e.data)
       if (f[0] === 12345)
         window.framesSeen.push([f[100], f[2752], f[101], f[2753], f[8], f[2688], f[9], f[2689]])

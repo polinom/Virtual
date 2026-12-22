@@ -53,9 +53,10 @@ namespace vital {
 
       Wavetable(int max_frames);
       LineGenerator spectral_filter;
-      // Snapshot one rendered cycle for the WebCLAP view on request.
+      float sweep_gain = 1.f;
+      // Snapshot both rendered cycles for the WebCLAP view on request.
       bool request_preview = false;
-      float preview[128]{};
+      float preview[2][128]{};
 
       void loadDefaultWavetable();
       void setNumFrames(int num_frames);

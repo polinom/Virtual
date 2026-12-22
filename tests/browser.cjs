@@ -114,6 +114,250 @@ server.listen(0, "127.0.0.1", async () => {
     await inner.locator("#keys button").first().waitFor()
     await inner.locator(".knob").first().waitFor()
     await page.screenshot({ path: "build/editor.png" })
+    if (process.argv[2] === "feedback") {
+      const wave = inner.locator("canvas.wavetable").first()
+      for (const selector of [".oscillator.is-off", ".filter-unit.is-off"]) {
+        const knob = inner.locator(selector + " .knob").first()
+        const appearance = () => knob.evaluate(el => [getComputedStyle(el.querySelector("span")).color,
+          ...Array.from(el.closest(".is-off").children, n => getComputedStyle(n).opacity)])
+        const before = await appearance()
+        await knob.hover({timeout: 3000})
+        await page.waitForTimeout(300)
+        assert.deepEqual(await appearance(), before)
+      }
+      const move = async node => {
+        const r = await node.boundingBox()
+        await page.mouse.move(r.x+r.width/2, r.y+r.height/2, {steps: 5})
+      }
+      const lfo = inner.locator('[data-source="lfo_1"]')
+      await move(lfo)
+      await page.mouse.down()
+      await move(wave)
+      assert(await inner.locator(".knob.assignable").count() > 5)
+      assert(await wave.evaluate(c => c.matches(".assignable.drop")))
+      await page.screenshot({path:"build/targets.png"})
+      await page.mouse.up()
+      await lfo.locator(".depth").first().waitFor({timeout:3000})
+      assert.equal(await inner.locator(".assignable").count(), 0)
+      await page.mouse.move(1,1)
+      const advance = async () => {
+        await page.evaluate(() => host.render(18000))
+        await page.waitForTimeout(220)
+      }
+      const checkKnob = async k => {
+        const arcs = await inner.locator('.knob[data-param="' + k + '"]').first().evaluate(el =>
+          [".mod-arc", ".right-arc"].map(s => getComputedStyle(el.querySelector(s)).backgroundImage))
+        assert(arcs[0].includes("29, 233, 182") && arcs[1].includes("64, 196, 255"), arcs.join("/"))
+      }
+      for (const source of ["lfo_1", "random_1"]) {
+        await page.evaluate(async source => {
+          const {tables} = await import("/build/Virtual.wclap/tones.js")
+          host.send({synth_version:"1.5.5",preset_name:source,settings:{
+            osc_1_view_2d:0, osc_1_on:1, osc_1_random_phase:0, osc_1_wave_frame:20, osc_1_level:0.2,
+            lfo_1_stereo:0.35, random_1_stereo:1, random_1_tempo:9, delay_on:1, delay_filter_cutoff:28,
+            modulation_1_amount:0.8, modulation_2_amount:0.65, modulation_3_amount:0.4,
+            modulations:["osc_1_wave_frame","osc_1_level","delay_filter_cutoff"].map(destination=>({source,destination})),
+            wavetables:[tables[4].make()]
+          }})
+          host.note(60,0.85)
+          host.render(6000)
+        },source)
+        await inner.locator("#name").getByText(source).waitFor({timeout:3000})
+        await advance()
+        await checkKnob("osc_1_level")
+        // Independent random channels can briefly coincide.
+        const readPositions = () => inner.locator(".track.vertical").first().evaluate(el =>
+          ["--left","--right"].map(k=>parseFloat(el.style.getPropertyValue(k))))
+        let positions = await readPositions()
+        for (let i=0; i<6 && Math.abs(positions[0]-positions[1])<0.04; i++) {
+          await advance()
+          positions = await readPositions()
+        }
+        assert(Math.abs(positions[0]-positions[1])>0.001,positions.join("/"))
+        const colors = await wave.evaluate(c => {
+          const px = c.getContext("2d").getImageData(0,0,c.width,c.height).data
+          let blue=0, green=0
+          for(let i=0;i<px.length;i+=4) if(px[i]<90 && px[i+3]>170) {
+            if(px[i+1]>215 && px[i+2]<205) green++
+            if(px[i+1]>160 && px[i+2]>230) blue++
+          }
+          return [blue,green]
+        })
+        assert(colors.every(n=>n>5),colors.join("/"))
+        await page.screenshot({path:"build/feedback.png"})
+        await inner.locator("nav").getByText("Effects").click()
+        await advance()
+        await checkKnob("delay_filter_cutoff")
+        await inner.locator("nav").getByText("Voice").click()
+        await page.evaluate(()=>host.note(60))
+        console.log("PASS: disabled hover, drag feedback, stereo wave, knob and delay",source)
+      }
+      return
+    }
+    if (process.argv[2] === "stereo") {
+      const filter = inner.locator('canvas[data-drop-param="filter_1_cutoff"]')
+      const curve = inner.locator(".shape .curve")
+      for (const source of ["lfo_1", "random_1", "random_2", "stereo"]) {
+        await page.evaluate((source) => {
+          host.send({ synth_version: "1.5.5", preset_name: source, settings: {
+            osc_1_random_phase: 0, osc_1_destination: 0, filter_1_on: 1, filter_1_cutoff: 63,
+            filter_1_resonance: 0.5, random_1_tempo: 9, random_2_tempo: 8,
+          } })
+          host.note(60, 0.85)
+          host.render(6000)
+        }, source)
+        await inner.locator("#name").getByText(source).waitFor({ timeout: 3000 })
+        const tab = inner.locator('[data-source="' + source + '"]')
+        await tab.dragTo(filter, { timeout: 3000 })
+        await tab.locator(".depth").first().waitFor({ timeout: 3000 })
+        const advance = async () => {
+          const diff = await page.evaluate(() => {
+            host.render(24000)
+            let diff = 0
+            for (let n = 0; n < 64; n++) {
+              host.process(128)
+              for (let i = 0; i < 128; i++) diff += (host.left[i] - host.right[i]) ** 2
+            }
+            return diff
+          })
+          await page.waitForTimeout(150)
+          return diff
+        }
+        if (source !== "stereo") {
+          assert.equal(await advance(), 0)
+          if (source === "lfo_1") {
+            await inner.locator('[data-param="lfo_1_stereo"]').dblclick()
+            await inner.locator("input.readout").fill("0.35")
+            await inner.locator("input.readout").press("Enter")
+          } else {
+            await tab.click()
+            await inner.locator(".random-content .switch").filter({ hasText: "Stereo" }).click({ timeout: 3000 })
+          }
+        }
+        if (source !== "stereo") await page.waitForFunction(source => {
+          host.send({ capture: true })
+          return host.messages.at(-1).captured.settings[source + "_stereo"] > 0
+        }, source, { timeout: 3000 })
+        const delta = await advance()
+        assert(delta > 0.001, source + " did not produce stereo audio")
+        if (source === "lfo_1") {
+          const phases = await curve.evaluate(el => [el.classList.contains("split-phase"),
+            ...["--position", "--right-position"].map(k => parseFloat(el.style.getPropertyValue(k)))])
+          assert(phases[0] && Math.abs(phases[1] - phases[2]) > 30)
+        }
+        const overlay = await filter.evaluate(c => {
+          const pixels = c.getContext("2d").getImageData(0, 0, c.width, c.height).data
+          for (let i = 0; i < pixels.length; i += 4)
+            if (pixels[i+1] > 195 && pixels[i+2] > 115 && pixels[i+3] > 200) return true
+          return false
+        })
+        assert(overlay, source + " missing second curve")
+        await page.screenshot({ path: "build/split-" + source + ".png" })
+        await page.evaluate(() => host.note(60))
+        console.log("PASS: held note, filter drop, stereo audio and overlay", source)
+      }
+      return
+    }
+    if (process.argv[2] === "values") {
+      const param = k => inner.locator('[data-param="' + k + '"]').first()
+      const level = param("osc_1_level")
+      await level.hover()
+      const tip = inner.locator("output.readout")
+      await tip.waitFor({ timeout: 3000 })
+      assert.equal(await tip.textContent(), "50%")
+      await page.screenshot({ path: "build/values.png" })
+      await level.dblclick()
+      const input = inner.locator("input.readout")
+      await input.fill("invalid")
+      await input.press("Enter")
+      assert.equal(await input.getAttribute("aria-invalid"), "true")
+      await input.fill("25%")
+      await input.press("Enter")
+      assert.equal(await level.getAttribute("aria-valuenow"), "0.5")
+      await level.dblclick()
+      await input.fill("70%")
+      await input.press("Escape")
+      assert.equal(await level.getAttribute("aria-valuenow"), "0.5")
+      const attack = param("env_1_attack")
+      await attack.dblclick()
+      await input.fill("0.5 s")
+      await input.press("Enter")
+      assert.equal(await attack.getAttribute("aria-valuetext"), "500 ms")
+      const morph = inner.locator('select:has(option:text-is("Spectral Phaser"))').first()
+      for (const label of ["Data Compress", "Spectral Flanger", "Spectral Phaser", "Spectral Contrast"])
+        await morph.selectOption({ label }, { timeout: 3000 })
+      return
+    }
+    if (process.argv[2] === "ramps") {
+      await page.evaluate(() => {
+        host.send({ capture: true })
+        const doc = host.messages.at(-1).captured
+        doc.preset_name = "Ramp test"
+        doc.settings.modulations[0] = { source: "macro_control_1", destination: "osc_1_level" }
+        doc.settings.modulation_1_amount = 0.5
+        doc.settings.macro_control_1 = 0
+        host.send(doc)
+      })
+      await inner.locator("#name").getByText("Ramp test").waitFor()
+      await inner.locator("nav").getByText("Matrix").click()
+      for (const [direction, seconds] of [["up", "0.5"], ["down", "0.25"]]) {
+        const node = inner.locator('[data-param="modulation_1_ramp_' + direction + '"]')
+        assert.equal(await node.getAttribute("aria-valuetext"), "Off")
+        await node.press("Enter")
+        const input = inner.locator("input.readout")
+        await input.fill(seconds)
+        await input.press("Enter")
+        assert.equal(await node.getAttribute("aria-valuetext"), seconds + " s")
+      }
+      await page.evaluate(() => {
+        host.note(60, 0.8)
+        const id = host.messages.findLast(m => m.params).params.find(([key]) => key === "macro_control_1")[1]
+        host.set(id, 1)
+        host.render(12000)
+      })
+      await inner.locator(".remap .curve.playing").waitFor({ timeout: 3000 })
+      const position = await inner.locator(".remap .curve").evaluate(n => n.style.getPropertyValue("--position"))
+      assert(Math.abs(parseFloat(position) - 50) < 8, position)
+      await inner.locator(".remap").screenshot({ path: "build/ramps.png" })
+      return
+    }
+    if (process.argv[2] === "eq") {
+      await page.evaluate(() => {
+        host.send({ capture: true })
+        const doc = host.messages.at(-1).captured
+        doc.preset_name = "EQ test"
+        Object.assign(doc.settings, {
+          eq_on: 1,
+          eq_low_mode: 1,
+          eq_low_cutoff: 49,
+          eq_low_gain: 5,
+          eq_band_gain: -8,
+          eq_high_gain: -15,
+          eq_high_cutoff: 136,
+        })
+        host.send(doc)
+      })
+      await inner.locator("#name").getByText("EQ test").waitFor()
+      await inner.locator("nav").getByText("Effects").click()
+      const eq = inner.locator('[data-effect="eq"].effect')
+      await eq.screenshot({ path: "build/eq.png" })
+      const chart = eq.locator(".eq-curve")
+      assert.equal(
+        await chart.evaluate((node) => {
+          const r = node.getBoundingClientRect()
+          return [...node.querySelectorAll(".point")].every((dot) => {
+            const b = dot.getBoundingClientRect()
+            return b.left >= r.left && b.right <= r.right && b.top >= r.top && b.bottom <= r.bottom
+          })
+        }),
+        true,
+      )
+      const curve = () => chart.locator("canvas").evaluate((c) => c.toDataURL())
+      const before = await curve()
+      await eq.locator(".switch").first().click()
+      assert.ok(before !== (await curve()))
+      return
+    }
     if (process.argv[2] === "assignments") return await require("./assignments.cjs")(page, inner)
     if (process.argv[2] === "spectrum") {
       if (process.env.TEST_PRESET) {
@@ -134,6 +378,29 @@ server.listen(0, "127.0.0.1", async () => {
       console.log("Stereo history", result, await inner.locator("#name").textContent())
       await page.screenshot({ path: "build/spectrum.png" })
       await inner.locator(".analysis-spectrum").screenshot({ path: "build/fft.png" })
+      return
+    }
+    if (process.argv[2] === "osc-dimming") {
+      const rows = inner.locator(".oscillator:not(.sampler)")
+      const opacity = (row) => row.evaluate((el) => getComputedStyle(el).opacity)
+      await inner.locator("#browse").click()
+      await inner.locator(".patch b").getByText("Star Relay", { exact: true }).click()
+      await inner.locator("#name").getByText("Star Relay").waitFor()
+      await inner.locator("#dismiss").click()
+      for (let i = 0; i < 3; i++) {
+        const row = rows.nth(i)
+        const power = row.locator(".power")
+        if ((await power.getAttribute("aria-pressed")) === "false") await power.click()
+        await power.click()
+        assert.equal(await opacity(row), "0.24")
+        await row.locator("canvas.wavetable").hover()
+        assert.equal(await opacity(row), "0.24")
+        await power.click()
+        assert.equal(await opacity(row), "1")
+        if (i > 0) await power.click()
+      }
+      await page.screenshot({ path: "build/osc-dimming.png" })
+      console.log("PASS: all oscillator rows remain dim on hover and focus, and restore on activation")
       return
     }
     if (process.argv[2] === "dimming") {
@@ -203,9 +470,9 @@ server.listen(0, "127.0.0.1", async () => {
       await chart.evaluate(() => {
         window.stereoFrames = 0
         window.addEventListener("message", (e) => {
-          if (e.data?.byteLength !== 4805 * 4) return
+          if (e.data?.byteLength !== 5197 * 4) return
           const a = new Float32Array(e.data)
-          if (a.subarray(640, 2688).some((x, i) => Math.abs(x - a[2756 + i]) > 0.0001)) window.stereoFrames++
+          if (a.subarray(640, 2688).some((x, i) => Math.abs(x - a[3148 + i]) > 0.0001)) window.stereoFrames++
         })
       })
       const image = () => chart.evaluate((c) => c.toDataURL())
@@ -302,7 +569,7 @@ server.listen(0, "127.0.0.1", async () => {
       const before = await shape(second)
       await spread.press("End")
       assert.notEqual(await shape(second), before)
-      await spread.dblclick()
+      await spread.dblclick({ modifiers: ["Shift"] })
       await spread.click({ button: "right" })
       const numeric = inner.locator("input.readout")
       await numeric.fill("-20")

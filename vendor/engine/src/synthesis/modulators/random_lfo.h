@@ -1,3 +1,4 @@
+// Modified for Virtual WebCLAP on 21 December 2026. See NOTICE.md.
 /* Copyright 2013-2019 Matt Tytel
  *
  * vital is free software: you can redistribute it and/or modify
@@ -34,6 +35,7 @@ namespace vital {
           state3 = 0.0f;
         }
 
+        int stereo_mode = -1;
         poly_float offset;
         poly_float last_random_value;
         poly_float next_random_value;

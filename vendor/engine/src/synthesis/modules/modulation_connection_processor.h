@@ -78,6 +78,19 @@ namespace vital {
       Value* stereo_;
       Value* bypass_;
 
+      // Virtual: slew each voice/channel independently before looking up the curve.
+      Value* ramp_up_ = nullptr;
+      Value* ramp_down_ = nullptr;
+      poly_float position_ = 0.0f;
+      mono_float rise_ = 1.0f, fall_ = 1.0f;
+      bool ramping_ = false;
+
+      force_inline poly_float advanceRamp(poly_float target) {
+        if (ramping_)
+          target = utils::clamp(target, position_ - fall_, position_ + rise_);
+        return position_ = target;
+      }
+
       poly_float power_;
       poly_float modulation_amount_;
 

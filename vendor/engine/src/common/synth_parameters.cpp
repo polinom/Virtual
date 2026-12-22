@@ -523,6 +523,10 @@ namespace vital {
   };
 
   const ValueDetails ValueDetailsLookup::mod_parameter_list[] = {
+    { "ramp_up", 0x010604, -10.0, 5.0, -10.0, 0.0, 1.0,
+      ValueDetails::kExponential, false, " secs", "Ramp Up", nullptr },
+    { "ramp_down", 0x010604, -10.0, 5.0, -10.0, 0.0, 1.0,
+      ValueDetails::kExponential, false, " secs", "Ramp Down", nullptr },
     { "amount", 0x000000, -1.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kLinear, false, "", "Amount", nullptr },
     { "power", 0x000000, -10.0, 10.0, 0.0, 0.0, 1.0,

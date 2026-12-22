@@ -105,7 +105,7 @@ main select {
   width: 100%;
   text-overflow: ellipsis;
 }
-main select:hover {
+main select:hover:not(:where(.is-off *)) {
   color: white;
   background: #383d40;
 }
@@ -131,19 +131,28 @@ main select option {
   background: var(--panel);
   position: relative;
 }
-.unit:has(> .rail > .power[aria-pressed="false"]),
+.unit:where(:not(.oscillator), .sampler):has(> .rail > .power[aria-pressed="false"]),
 .unit:has(> .filter-head > .power[aria-pressed="false"]) {
   background: #2d3236;
 }
-.unit:has(> .rail > .power[aria-pressed="false"]) > :not(.rail),
+.unit:where(:not(.oscillator), .sampler):has(> .rail > .power[aria-pressed="false"]) > :not(.rail),
 .unit:has(> .filter-head > .power[aria-pressed="false"]) > :not(.filter-head) {
   opacity: 0.31;
   filter: saturate(0.14);
 }
-.unit:not(.dim):focus-within > *,
-.unit:not(.dim):hover > * {
+.unit:not(.dim, .is-off):focus-within > *,
+.unit:not(.dim, .is-off):hover > * {
   filter: none !important;
   opacity: 1 !important;
+}
+/* Composite the entire inactive oscillator, including its rail, as one
+   layer so focusing a control cannot restore the active appearance. */
+.oscillator:not(.sampler):has(> .rail > .power[aria-pressed="false"]) {
+  opacity: 0.24;
+  filter: grayscale(1);
+}
+.oscillator:has(> .rail > .power[aria-pressed="false"]) canvas.wavetable {
+  opacity: 0.32;
 }
 .rail {
   width: 25px;
@@ -171,7 +180,7 @@ main select option {
 .power[aria-pressed="true"] {
   box-shadow: none;
 }
-.power:hover {
+.power:hover:not(:where(.is-off *)) {
   background: #999;
 }
 .inline .knob,
@@ -344,8 +353,8 @@ main select option {
 .chevron:last-child:before {
   transform: rotate(225deg);
 }
-.chooser button:hover,
-.chooser select:hover {
+.chooser button:hover:not(:where(.is-off *)),
+.chooser select:hover:not(:where(.is-off *)) {
   color: white;
   background: #ffffff12;
 }
@@ -663,8 +672,16 @@ main select option {
   color: var(--ink);
   font-size: 11px;
 }
-.drop {
+/* Assignment cues never change the geometry of a drop target. */
+.assignable:not(.knob), .knob.assignable .face {
+  outline: 1.5px solid #27eac5ad !important;
+  outline-offset: -1px;
+  box-shadow: inset 0 0 12px #12d7ad38;
+}
+.knob.assignable .face { outline-offset: 1px }
+.assignable.drop:not(.knob), .knob.assignable.drop .face {
   outline: 2px solid var(--mint) !important;
+  box-shadow: 0 0 7px #00ffcf99, inset 0 0 14px #00ffcf55;
 }
 .readout,
 .link-marker {
@@ -679,10 +696,20 @@ main select option {
 }
 .readout {
   transform: translateX(-50%);
+  font-size: 15px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 5px 10px;
+  box-shadow: 0 2px 8px #0006;
+  text-align: center;
+}
+input.readout[aria-invalid="true"] {
+  outline-color: #ff7581;
 }
 input.readout {
   pointer-events: auto;
-  width: 89px;
+  width: 128px;
   outline: 1px solid var(--accent);
 }
 .env-content,
@@ -1194,7 +1221,27 @@ article.matrix {
   padding: 4px;
 }
 .remap .curve-tools {
-  grid-template-columns: 21% 12% 10% 5% 1fr;
+  grid-template-columns: 18% 10% 10% 4% minmax(0, 1fr) 18% 20%;
+}
+.ramp-time {
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px;
+  background: var(--chip);
+  border-radius: 6px;
+  cursor: ns-resize;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.ramp-time span:first-child {
+  color: #c6cacc;
+  text-transform: uppercase;
+  font-size: 8.5px;
+}
+.ramp-time span:last-child {
+  color: var(--mint);
 }
 .remap b {
   font-weight: 400;
@@ -1477,6 +1524,7 @@ article.advanced:not(.searching) {
   --chip: #1b2431;
   --bg: #151e2c;
 }
+.chart.split-phase:before,
 .chart.playing:after,
 .wave-panel.playing:after {
   content: "";
@@ -1487,6 +1535,11 @@ article.advanced:not(.searching) {
   background: linear-gradient(90deg, transparent max(0%, 100% - 48px), #01ffda48);
   border-right: 1.5px solid var(--mint);
   pointer-events: none;
+}
+.chart.split-phase:before {
+  width: var(--right-position);
+  border-color: #40c4ff;
+  background: linear-gradient(90deg, transparent max(0%, 100% - 48px), #40c4ff48);
 }
 .wave-panel.playing:after {
   top: 30%;
@@ -1544,7 +1597,7 @@ main button.split-menu {
   padding: 0;
   font-size: 9px;
 }
-main button.split-menu:hover {
+main button.split-menu:hover:not(:where(.is-off *)) {
   color: var(--accent);
 }
 .split-panel {
@@ -1574,3 +1627,38 @@ main button.split-menu:hover {
   font-size: 10px;
   background: var(--label);
 }
+
+.knob.stereo-meter .mod-arc {
+  inset: -3px;
+  mask-image: radial-gradient(closest-side, transparent calc(100% - 2px), black calc(100% - 1.5px));
+}
+.knob.stereo-meter .face .mod-arc + i {
+  position: absolute;
+  inset: -5.5px;
+  border-radius: 50%;
+  background: var(--right-meter);
+  mask-image: radial-gradient(closest-side, transparent calc(100% - 2px), black calc(100% - 1.5px));
+  pointer-events: none;
+}
+.track b {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  border-radius: 2px;
+  width: 4px;
+  height: 100%;
+  left: calc((100% - 4px) * var(--pos));
+  background: #1de9b6;
+  --pos: var(--left);
+}
+.track.vertical b {
+  height: 4px;
+  width: 100%;
+  left: 0;
+  bottom: calc((100% - 4px) * var(--pos));
+}
+.track .right-position {
+  background: #40c4ff;
+  --pos: var(--right);
+}
+.track.metering .left-position, .track.stereo-meter .right-position { display: block }

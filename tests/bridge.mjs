@@ -15,7 +15,7 @@ const data = (bytes) => JSON.parse(new TextDecoder().decode(bytes))
 const h = await load(files)
 assert(h.plugins[0].features.includes("instrument"))
 assert.deepEqual(h.statuses.at(-1).inputs, [])
-assert.equal(h.params.length, 775)
+assert.equal(h.params.length, 903)
 assert.equal(new Set(h.params.map((p) => p.id)).size, h.params.length)
 assert(h.params.every((p) => p.value >= p.min && p.value <= p.max))
 assert.equal(h.open().uri, "/index.html")
@@ -178,7 +178,7 @@ assert.deepEqual(retained.modulations.slice(0, 2), ns.modulations.slice(0, 2))
 h.send({ id: controls.osc_1_spectral_morph_type, value: 0 })
 h.send({ export: true })
 assert.equal(h.messages.at(-1).settings.osc_1_spectral_morph_type, 0)
-for (const mode of [12, 14]) {
+for (const mode of [17, 255]) {
   ns.osc_1_spectral_morph_type = mode
   h.send(newer)
   assert.equal(h.messages.at(-1).inactiveMorphs.osc_1_spectral_morph_type, mode)
@@ -194,11 +194,59 @@ assert(tone(wholeTone, 370) < 0.001)
 h.note(66)
 h.send({ tuning: null })
 assert.equal(h.messages.at(-1).tuning, "")
+// Vital 1.6.4 writes tuning metadata even for standard equal temperament.
+const tuning = {
+  default: true, mapping_name: "", reference_midi_note: 0,
+  scale: Array.from({ length: 13 }, (_, i) => i), scale_start_midi_note: 60, tuning_name: "",
+}
+h.send({ synth_version: "1.6.4", preset_name: "Embedded tuning", settings: { osc_1_transpose: -12 }, tuning })
+assert.equal(h.messages.at(-1).name, "Embedded tuning")
+h.send({ capture: true })
+const imported = h.messages.at(-1).captured
+assert.equal(imported.settings.osc_1_transpose, -12)
+assert.deepEqual(imported.tuning, tuning)
+assert(!("virtual_tuning" in imported))
 ns.custom_warps = [{ num_points: -1 }]
 h.send(newer)
 assert(h.messages.at(-1).error)
 h.close()
 h.release()
+
+// Verify migration of 1.0.x stack IDs and idempotence across project saves.
+for (const [version, index, expected] of [["1.0.7", 3, 3], ["1.0.8", 4, 5], ["1.0.7", 10, 11],
+  ["1.5.5", 4, 4], ["1.5.5", 12, 12]]) {
+  const synth = await load(files)
+  synth.open()
+  synth.send({ synth_version: version, preset_name: "Stack", settings: { osc_1_stack_style: index } })
+  for (let i = 0; i < 2; i++) {
+    synth.save()
+    const saved = data(synth.state)
+    assert.equal(saved.settings.osc_1_stack_style, expected)
+    synth.send(saved)
+  }
+  synth.close()
+  synth.release()
+}
+
+let dry
+for (const mode of [0, 12, 14, 15, 16]) {
+  const synth = await load(files)
+  synth.open()
+  synth.send({ synth_version: "1.5.5", preset_name: "Modes", settings: {
+    osc_1_random_phase: 0, osc_1_spectral_morph_type: mode,
+    osc_1_spectral_morph_amount: 0.75, osc_1_spectral_morph_phase: 0.25,
+  } })
+  assert.deepEqual(synth.messages.at(-1).inactiveMorphs, {})
+  synth.save()
+  assert.equal(data(synth.state).settings.osc_1_spectral_morph_type, mode)
+  synth.note(60, 0.85)
+  const audio = synth.render(12000)
+  assert(rms(audio) > 0.00001)
+  if (!mode) dry = audio
+  else assert(rms(audio.map((x, i) => x - dry[i])) > 0.00001, "inactive mode " + mode)
+  synth.close()
+  synth.release()
+}
 
 for (const rate of [44100, 48000, 96000]) {
   const reopened = await load(files, rate, saved)
@@ -213,6 +261,54 @@ for (const rate of [44100, 48000, 96000]) {
   reopened.release()
 }
 console.log("PASS: host, events, automation, custom wave, modulation, invalid imports, state and rates")
+
+// A full step takes 500 ms up and 250 ms down. Check the cursor, the
+// destination and rendered audio separately, including after a state reload.
+for (const rate of [48000, 96000]) {
+  let frame
+  const test = await load(files, rate, undefined, (buf) => {
+    if (buf.byteLength === 3149 * 4) frame = new Float32Array(buf)
+  })
+  test.open()
+  test.send({ visuals: true })
+  test.send({ remapSlot: 0 })
+  test.send({
+    synth_version: "1.6.4",
+    preset_name: "Glide",
+    settings: {
+      osc_1_level: 0.1,
+      modulations: [{ source: "macro_control_1", destination: "osc_1_level" }],
+      modulation_1_amount: 0.5,
+      modulation_1_ramp_up: -1,
+      modulation_1_ramp_down: -2,
+    },
+  })
+  test.save()
+  const doc = data(test.state)
+  assert.equal(doc.settings.modulation_1_ramp_up, -1)
+  assert.equal(doc.settings.modulation_1_ramp_down, -2)
+  test.send(doc)
+  test.note(60, 0.8)
+  test.render(rate / 10)
+  test.set(controls.macro_control_1, 1)
+  const start = test.render(rate / 10)
+  assert(Math.abs(frame.at(-1) - 0.2) < 0.01)
+  assert(Math.abs(frame[8] - 0.2) < 0.015)
+  const end = test.render(rate / 2)
+  assert(rms(end.slice(-2048)) > rms(start) * 3)
+  test.set(controls.macro_control_1, 0)
+  test.render(rate / 10)
+  assert(Math.abs(frame.at(-1) - 0.6) < 0.01)
+  test.set(controls.modulation_1_ramp_down, -10)
+  test.render(rate / 10)
+  assert.equal(frame.at(-1), 0)
+  test.send({ route: 0, source: "", destination: "" })
+  test.save()
+  assert.equal(data(test.state).settings.modulation_1_ramp_up, -10)
+  test.close()
+  test.release()
+}
+console.log("PASS: independent remap ramps, timing, audio, recall and slot reset")
 
 // Exercise all the component readers with generated data, including a
 // second keyframe, an audio source, and each available modifier.

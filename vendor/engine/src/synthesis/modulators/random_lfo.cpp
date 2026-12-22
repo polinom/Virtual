@@ -1,3 +1,4 @@
+// Modified for Virtual WebCLAP on 21 December 2026. See NOTICE.md.
 /* Copyright 2013-2019 Matt Tytel
  *
  * vital is free software: you can redistribute it and/or modify
@@ -69,6 +70,20 @@ namespace vital {
     poly_float frequency = input(kFrequency)->at(0);
     poly_float phase_delta = frequency * (1.0f / getSampleRate()) * num_samples;
     bool mono = input(kStereo)->at(0)[0] == 0.0f;
+    // Update both endpoints without waiting up to two cycles for a new
+    // random value. Preserve left-channel history and the running clock.
+    const int stereo = mono ? 0 : 1;
+    if (state->stereo_mode != stereo) {
+      if (state->stereo_mode >= 0 || (stereo && input(kSync)->at(0)[0])) {
+        auto update = [&](poly_float v) {
+          poly_float right = mono ? utils::swapStereo(v) : random_generator_.polyNext();
+          return utils::maskLoad(right, v, constants::kLeftMask);
+        };
+        state->last_random_value = update(state->last_random_value);
+        state->next_random_value = update(state->next_random_value);
+      }
+      state->stereo_mode = stereo;
+    }
     poly_mask new_random_mask = 0;
 
     if (input(kSync)->at(0)[0]) {

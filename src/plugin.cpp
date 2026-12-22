@@ -11,7 +11,7 @@ const char* const features[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEAT
                                CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 const clap_plugin_descriptor_t descriptor{
   CLAP_VERSION, "com.polinom.virtual", "Virtual", "polinom", "https://github.com/polinom/Virtual",
-  "", "", "0.3.7", "Spectral wavetable instrument", features
+  "", "", "0.3.14", "Spectral wavetable instrument", features
 };
 
 struct Instrument {
@@ -34,8 +34,12 @@ struct Instrument {
   // The stereo extension contains right-channel route totals and RAND 1–4.
   static constexpr int rightRoutes = pcmOffset + 2048;
   static constexpr int rightRandom = rightRoutes + vital::kMaxModulationConnections;
-  static constexpr int rightPcm = rightRandom + vital::kNumRandomLfos;
+  static constexpr int rightLfoPhase = rightRandom + vital::kNumRandomLfos;
+  static constexpr int rightWaves = rightLfoPhase + vital::kNumLfos;
+  static constexpr int rightPcm = rightWaves + 3 * 128;
   std::array<float, rightPcm + 2049> frameData{};
+  int remapSlot = -1;
+  std::array<const vital::StatusOutput*, 64> routeSources{};
   bool analysis = false;
   std::array<float, 2048> rightHistory{};
   std::array<float, 2048> history{};
@@ -59,10 +63,12 @@ struct Instrument {
       cutoffBase[j] = m.count(key) ? m.at(key) : nullptr;
       cutoffOffset[j] = p.count(key) ? p.at(key) : nullptr;
     }
+    routeSources.fill(nullptr);
     mono.fill(nullptr);
     poly.fill(nullptr);
     int i = 0;
     for (const auto& route : patch->document.at("settings").at("modulations")) {
+      routeSources[i] = engine.getStatusOutput("modulation_source_" + std::to_string(i + 1));
       std::string key = route.at("destination");
       if (m.count(key)) mono[i] = m.at(key);
       if (p.count(key)) poly[i] = p.at(key);
@@ -149,13 +155,21 @@ struct Instrument {
     for (int i = 0; i < 36; ++i) frameData[72+i] = statusValue(i, 0);
     for (int i = 0; i < vital::kNumRandomLfos; ++i)
       frameData[rightRandom+i] = statusValue(28+i, 1);
+    for (int i = 0; i < vital::kNumLfos; ++i)
+      frameData[rightLfoPhase+i] = statusValue(13 + i*2, 1);
     for (int i = 0; i < 3; ++i) {
       auto* table = patch->engine.getWavetable(i);
-      std::copy_n(table->preview, 128, frameData.begin() + 256 + i*128);
+      std::copy_n(table->preview[0], 128, frameData.begin() + 256 + i*128);
+      std::copy_n(table->preview[1], 128, frameData.begin() + rightWaves + i*128);
       table->request_preview = true;
     }
     for (int i = 0; i < 128; ++i) frameData[128+i] = pressed[i] != 0;
     for (int i = 0; i < 2048; ++i) frameData[pcmOffset+i] = active ? history[(cursor+i) & 2047] : 0;
+    // Matrix and Analysis are exclusive. Append the selected route's cursor only in Matrix.
+    if (!analysis && remapSlot >= 0) {
+      const auto* source = routeSources[remapSlot];
+      frameData[rightPcm] = voices && source ? source->value()[0] : 0.f;
+    }
     if (analysis) {
       frameData.back() = freshSamples;
       freshSamples = 0;
@@ -163,7 +177,7 @@ struct Instrument {
         frameData[rightPcm+i] = active ? rightHistory[(cursor+i) & 2047] : 0;
     }
     if (auto* view = extension<clap_host_webview_t>(CLAP_EXT_WEBVIEW))
-      view->send(host, frameData.data(), analysis ? sizeof(frameData) : rightPcm * sizeof(float));
+      view->send(host, frameData.data(), analysis ? sizeof(frameData) : (rightPcm + (remapSlot >= 0)) * sizeof(float));
   }
 
   template<class T> const T* extension(const char* name) const {
@@ -319,7 +333,8 @@ struct Instrument {
     auto list = json::array();
     for (auto& p : patch->parameters)
       list.push_back({p.info.name, p.id, p.base, p.info.min, p.info.max, p.info.default_value,
-                      p.stepped(), p.info.display_name});
+                      p.stepped(), p.info.display_name, p.info.display_units,
+                      p.info.display_multiply, p.info.post_offset, int(p.info.value_scale)});
     auto tables = json::array();
     for (auto& w : patch->waves) {
       auto* table = w->getWavetable();
@@ -415,6 +430,8 @@ struct Instrument {
       auto& edited = doc.at("settings");
       auto& slot = edited.at("modulations").at(i);
       const auto prefix = "modulation_" + std::to_string(i + 1) + "_";
+      if (msg.value("stereoSplit", false) || msg.at("source") == "")
+        edited[prefix + "ramp_up"] = edited[prefix + "ramp_down"] = -10.f;
       if (msg.value("stereoSplit", false)) {
         if (slot.at("source") != "") throw std::invalid_argument("Matrix row in use");
         slot.erase("line_mapping");
@@ -430,8 +447,7 @@ struct Instrument {
       slot["source"] = msg.at("source");
       slot["destination"] = msg.at("destination");
       if (msg.count("amount")) edited.at(prefix + "amount") = msg.at("amount");
-      if (msg.value("stereoSplit", false) || msg.at("source") == "") replaceAndRetrigger(std::move(doc));
-      else replace(std::move(doc));
+      replaceAndRetrigger(std::move(doc));
     } else if (msg.count("wave")) {
       int i = msg.at("wave"), shape = msg.at("shape");
       if (shape < 0 || shape > 3) throw std::invalid_argument("unknown waveform");
@@ -481,7 +497,12 @@ struct Instrument {
   bool receive(const void* buffer, uint32_t size) {
     try {
       auto msg = parse(static_cast<const char*>(buffer), size);
-      if (msg.count("tableRender")) {
+      // Vital presets may embed a "tuning" object. Dispatch the whole patch
+      // before checking for standalone editor commands such as Scala tuning.
+      if (msg.count("settings")) {
+        replace(std::move(msg));
+        snapshot();
+      } else if (msg.count("tableRender")) {
         constexpr int cycle = vital::WaveFrame::kWaveformSize;
         int index = msg.at("tableRender");
         auto* table = patch->waves.at(index)->getWavetable();
@@ -520,6 +541,9 @@ struct Instrument {
       } else if (msg.count("visuals")) {
         visuals = msg.at("visuals").get<bool>();
         if (visuals) bindMeters();
+      } else if (msg.count("remapSlot")) {
+        const int i = msg.at("remapSlot");
+        remapSlot = i >= 0 && i < int(routeSources.size()) ? i : -1;
       } else if (msg.count("analysis")) {
         analysis = msg.at("analysis").get<bool>();
       } else if (msg.count("effectMeters")) {
@@ -530,9 +554,6 @@ struct Instrument {
         if (msg.at("tuning").is_null()) doc.erase("virtual_tuning");
         else doc["virtual_tuning"] = msg.at("tuning");
         replace(std::move(doc));
-        snapshot();
-      } else if (msg.count("settings")) {
-        replace(std::move(msg));
         snapshot();
       } else if (msg.count("asset") || msg.count("wave") || msg.count("line") || msg.count("route")) {
         editStructure(msg);
