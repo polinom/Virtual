@@ -83,36 +83,50 @@ void checkModifier(const std::string& type, const json& part, const json& frame)
 // FileSource loads PCM dynamically. Imported tables can exceed the desktop
 // editor's recording limit. Keep the offset small enough for renderWaveBlend
 // to scale it by 2048 into a signed int even at the minimum window size.
-constexpr int maxSourceFrames = 524288;
+constexpr int maxSourceFrames = 1200000;
 
-void checkFile(const json& part) {
+bool checkFile(const json& part) {
   MemoryOutputStream decoded;
   Base64::convertFromBase64(decoded, part.at("audio_file").get<std::string>());
   const size_t n = decoded.getDataSize();
   require(n >= 8 && n % 2 == 0 && n <= 2 * maxSourceFrames, "invalid audio source");
-  bounded(part.at("window_size"), 1, FileSource::kMaxFileSourceSamples);
+  const bool longSource = n > 2 * 524288;
+  bounded(part.at("window_size"), longSource ? 2 : 1, FileSource::kMaxFileSourceSamples);
   require(part.at("normalize_gain").is_boolean(), "invalid gain");
   if (part.count("audio_sample_rate")) integer(part.at("audio_sample_rate"), 1000, 384000);
   if (part.count("fade_style")) integer(part.at("fade_style"), 0, FileSource::kNumFadeStyles - 1);
   if (part.count("phase_style")) integer(part.at("phase_style"), 0, FileSource::kNumPhaseStyles - 1);
+  return longSource;
 }
 
 // The desktop readers assume trusted counts and memcpy decoded samples.
 // Check array bounds and component types before calling those readers.
-void checkWave(const json& wave) {
+void checkWave(json& wave) {
   require(LoadSave::compareVersionStrings(wave.at("version"), "0.7.7") >= 0, "legacy wavetable");
   require(!wave.count("points"), "expected a wavetable, got a line");
-  const auto& groups = wave.at("groups");
+  auto& groups = wave.at("groups");
   require(groups.is_array() && !groups.empty() && groups.size() <= 16, "invalid wavetable groups");
-  for (const auto& group : groups) {
-    const auto& parts = group.at("components");
+  // Some 1.0 exports include an empty secondary source with no samples.
+  for (auto it = groups.begin(); it != groups.end();) {
+    const auto& parts = it->at("components");
+    if (groups.size() > 1 && parts.is_array() && parts.size() == 1 &&
+        parts[0].at("type") == "Wave Source" && parts[0].at("keyframes").is_null())
+      it = groups.erase(it);
+    else ++it;
+  }
+  for (auto& group : groups) {
+    auto& parts = group.at("components");
     require(parts.is_array() && !parts.empty() && parts.size() <= 16, "invalid components");
-    for (const auto& part : parts) {
+    for (auto& part : parts) {
       std::string type = part.at("type");
-      if (type == "Audio File Source") checkFile(part);
-      const auto& frames = part.at("keyframes");
+      const bool longSource = type == "Audio File Source" && checkFile(part);
+      auto& frames = part.at("keyframes");
       require(frames.is_array() && !frames.empty(), "missing keyframes");
       if (part.count("interpolation_style")) integer(part.at("interpolation_style"), 0, 2);
+      // Repeated identical anchor points would cause a zero-width interpolation.
+      if (frames.size() == 2 && frames[0] == frames[1]) frames.erase(frames.begin() + 1);
+      if (type == "Line Source")
+        part["num_points"] = frames[0].at("line").at("num_points");
       int last = -1;
       for (const auto& frame : frames) {
         last = integer(frame.at("position"), last + 1, vital::kNumOscillatorWaveFrames - 1);
@@ -120,8 +134,8 @@ void checkWave(const json& wave) {
           integer(part.at("interpolation"), 0, 1);
           checkBlob(frame.at("wave_data"), sizeof(float) * vital::WaveFrame::kWaveformSize, true);
         } else if (type == "Audio File Source") {
-          bounded(frame.at("window_size"), 1, FileSource::kMaxFileSourceSamples);
-          bounded(frame.at("start_position"), 0, maxSourceFrames - 1);
+          bounded(frame.at("window_size"), longSource ? 2 : 1, FileSource::kMaxFileSourceSamples);
+          bounded(frame.at("start_position"), 0, longSource ? maxSourceFrames - 1 : 524287);
           bounded(frame.at("window_fade"), 0, 1);
         } else if (type == "Line Source") {
           checkLine(frame.at("line"));
@@ -154,7 +168,7 @@ Patch::Patch(json data) : document(std::move(data)) {
       document["macro" + std::to_string(i)] = "Macro " + std::to_string(i);
   }
   const std::string version = document.at("synth_version");
-  require(version.rfind("1.", 0) == 0, "only 1.x presets are supported");
+  require(version.rfind("1.", 0) == 0 || version == "0.8.6", "unsupported preset version");
   auto& s = document.at("settings");
   require(s.is_object(), "invalid settings");
   // The 1.1 stack list inserted Octave + 7 at index 4. Upgrade the
@@ -215,9 +229,9 @@ Patch::Patch(json data) : document(std::move(data)) {
     auto& w = waves[i];
     w = std::make_unique<WavetableCreator>(engine.getWavetable(i));
     if (i < tables.size()) {
-      checkWave(tables[i]);
+      checkWave(s["wavetables"][i]);
       w->jsonToState(tables[i]);
-      w->render();
+      // WavetableCreator::jsonToState renders the complete table.
     } else w->init();
   }
   const auto& lfos = array("lfos", vital::kNumLfos);
@@ -231,11 +245,11 @@ Patch::Patch(json data) : document(std::move(data)) {
   if (s.count("sample")) {
     const auto& a = s.at("sample");
     // A base64 PCM16 channel takes at least 8/3 bytes per frame. The
-    // document cap bounds allocation regardless of the source sample rate.
-    constexpr int maxFrames = maxPatchBytes / 8 * 3;
+    // frame cap also bounds the extra loop and resampling buffers.
+    constexpr int maxFrames = 2500000;
     const double frames = a.at("length");
     require(frames >= 16 && frames <= maxFrames && std::floor(frames) == frames,
-            "invalid embedded sample length (16 to 1572864 frames)");
+            "invalid embedded sample length (16 to 2500000 frames)");
     const int n = int(frames);
     integer(a.at("sample_rate"), 1000, 384000);
     checkBlob(a.at("samples"), n * sizeof(int16_t));
@@ -320,7 +334,7 @@ void Patch::set(Parameter& p, double value, bool modulation) {
   if (p.info.name == "pitch_wheel") engine.setZonedPitchWheel(v, 0, 15);
 }
 
-std::string Patch::save() {
+void Patch::syncDocument() {
   auto& s = document.at("settings");
   for (auto& p : parameters) s[p.info.name] = p.base;
   if (LoadSave::compareVersionStrings(document.at("synth_version"), "1.1.0") < 0)
@@ -343,6 +357,10 @@ std::string Patch::save() {
   auto& routes = s["modulations"];
   while (routes.size() < vital::kMaxModulationConnections)
     routes.push_back({{"source",""}, {"destination",""}});
+}
+
+std::string Patch::save() {
+  syncDocument();
   return document.dump();
 }
 }

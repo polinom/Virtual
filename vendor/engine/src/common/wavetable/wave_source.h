@@ -90,6 +90,12 @@ class WaveSourceKeyframe : public WavetableKeyframe {
     WaveSource::InterpolationMode getInterpolationMode() const { return interpolation_mode_; }
 
   protected:
+    // Virtual, 22 Dec 2026. Only the working frame needs interpolation data.
+    struct SpectrumPair {
+      std::complex<float> from, to;
+      float start, end, phase, delta;
+    };
+    std::unique_ptr<SpectrumPair[]> spectrum_;
     std::unique_ptr<vital::WaveFrame> wave_frame_;
     WaveSource::InterpolationMode interpolation_mode_;
 

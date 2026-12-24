@@ -1,0 +1,144 @@
+/* Scoped to imported palettes so switching back restores the stock skins. */
+body.studio.themed {
+  --bg: var(--Background);
+  --panel: var(--PanelBody);
+  --well: var(--WidgetBackgroundColor, var(--bg));
+  --label: var(--LabelBackground, var(--bg));
+  --chip: var(--TextComponentBackground, var(--bg));
+  --deep: var(--chip);
+  --ink: var(--TextColor, #ddd);
+  --light: var(--ink);
+  --muted: color-mix(in srgb, var(--TextColor, #ddd) 60%, var(--PanelBody));
+  --accent: var(--RotaryColor, var(--LineColor));
+  --mint: var(--LineColor);
+}
+body.studio.themed #mod .split .global .knob,
+body.themed :is(.unit, .macro, .modulation, .wave-editor, #bank, article.matrix, header) {
+  --accent: var(--RotaryColor, var(--LineColor));
+  --mint: var(--LineColor);
+  --well: var(--WidgetBackgroundColor, var(--bg));
+  --chip: var(--TextComponentBackground, var(--bg));
+  --label: var(--LabelBackground, var(--bg));
+  --ink: var(--TextColor, #ddd);
+}
+body.themed .unit {
+  background: var(--PanelBody);
+  border-radius: var(--BodyRounding, 3px);
+  box-shadow: inset 0 0 0 var(--PanelBorderThickness, 0px) var(--PanelBorder, transparent);
+}
+body.studio.themed .unit.is-off, body.themed .unit.dim {
+  background: color-mix(in srgb, var(--PanelBody) 32%, var(--bg));
+}
+body.themed :is(.rail, .adv-title) { background: var(--PanelHeading, var(--label)) }
+body.themed :is(.rail b, .filter-head > span, .adv-title) { color: var(--HeadingTextColor, var(--ink)) }
+body.themed :is(.number, .field, .chooser, .sample-switches, main button:not(.power), main select) {
+  border-radius: var(--TextButtonRounding, 7px);
+}
+body.themed .unit .knob span { border-radius: var(--LabelRounding, 9px) }
+body.themed :is(.graph, .chart, .wave-panel, #scope, .presets) { border-radius: var(--WidgetRoundedCorner, 7px) }
+body.themed main select option { color: var(--ink); background: var(--PanelBody) }
+body.themed select[aria-label="Theme"] { font-size: 10px }
+body.themed .power { background: var(--PowerButtonOff, var(--muted)) }
+body.themed .power[aria-pressed=true] { background: var(--PowerButtonOn, var(--accent)) }
+body.themed .switch { color: color-mix(in srgb, var(--TextButtonTextOff, var(--muted)) 66%, var(--ink)) }
+body.themed .switch[aria-pressed=true] { color: var(--TextButtonTextOn, var(--accent)) }
+body.themed .source:not(.selected, .macro-source) { background: var(--ModulationButtonColor, var(--chip)) }
+body.themed .source.selected { background: var(--ModulationTabSelected, var(--panel)) }
+body.themed :is(main, aside) .knob .face {
+  background: conic-gradient(from 225deg,
+    var(--RotaryDefaultColor, var(--chip)) 0deg min(var(--base), var(--fill)),
+    var(--accent) min(var(--base), var(--fill)) max(var(--base), var(--fill)),
+    var(--RotaryDefaultColor, var(--chip)) max(var(--base), var(--fill)) 270deg,
+    transparent 270deg);
+  border-color: transparent;
+  background-clip: padding-box;
+}
+body.themed :is(main, aside) .knob .face:before {
+  inset: var(--RotaryThickness, 2px);
+  background: linear-gradient(var(--RotaryBodyColor, transparent) 0 100%), var(--PanelBody);
+  box-shadow: none;
+}
+body.themed :is(main, aside) .knob .face:after { background: var(--RotaryThumbColor, var(--ink)) }
+body.themed aside .knob {
+  background: linear-gradient(var(--panel) 0 53px, transparent 53px),
+              linear-gradient(90deg, var(--well) 0 6px, var(--chip) 6px);
+}
+body.themed .track {
+  --track-bg: var(--LinearSliderBackgroundColor, var(--well));
+  --track-fill: var(--LinearSliderFillColor, var(--accent));
+  background: linear-gradient(90deg, var(--track-fill) calc(100% * var(--wheel)), var(--track-bg) 0);
+}
+body.themed .track.vertical {
+  background: linear-gradient(0deg, var(--track-bg) calc(100% * var(--wheel)), var(--track-fill) 0);
+}
+body.themed .track i { background: var(--LinearSliderThumbColor, var(--light)) }
+body.themed .matrix-row .track {
+  background: linear-gradient(90deg, var(--track-bg) min(50%, 100% * var(--wheel)),
+    var(--track-fill) min(50%, 100% * var(--wheel)) max(50%, 100% * var(--wheel)), var(--track-bg) 0);
+}
+body.themed .matrix-head { background: var(--MatrixTitleBackground, var(--panel)) }
+body.themed .matrix-body { background: var(--MatrixBackground, var(--bg)) }
+body.themed .matrix-row.selected:after, body.themed .matrix-row.selected:before { background: var(--MatrixSelectedRow, var(--accent)) }
+body.themed header strong path:first-child { fill: var(--LogoColor1, var(--accent)) }
+body.themed header strong path:last-child { fill: var(--LogoColor2, var(--accent)) }
+body.themed nav button:hover { background: var(--PanelBody) }
+body.themed nav .active {
+  border-color: var(--TabSelectorPrimary, var(--accent));
+  color: color-mix(in srgb, var(--TabSelectorPrimary, var(--accent)) 70%, var(--ink));
+}
+body.themed .presets { background: var(--HeaderPresetBackground, var(--well)) }
+body.themed #name { color: var(--PresetSelectorText, var(--light)) }
+body.themed #scope { background: var(--well) }
+body.themed .master input {
+  background: linear-gradient(transparent 47%, var(--chip) 47% 53%, transparent 53%),
+    linear-gradient(90deg, var(--PeakMeter, var(--accent)) var(--level, 0%), var(--PeakMeterBackground, var(--bg)) 0);
+}
+body.themed #keys, body.themed .key.black { background: var(--BlackKeyColor, var(--bg)) }
+body.themed .key { background: var(--WhiteKeyColor, var(--panel)) }
+body.themed .key:is(:hover, .held, .sounding) { background: var(--WhiteNoteOnColor, var(--accent)) }
+body.themed .key.black:is(:hover, .held, .sounding) { background: var(--BlackNoteOnColor, var(--accent)) }
+body.themed #wheels .face { background: repeating-linear-gradient(0deg, var(--panel) 0 5px, var(--chip) 5px 8px) }
+body.themed #wheels .face:after { background: var(--WheelMarker, var(--accent)) }
+body.themed :is(#catalog, #bank-dialog, #cloud-dialog) { background: var(--PresetBrowserBackground, var(--bg)) }
+body.themed #columns { background: var(--PresetBrowserTitleBackground, var(--panel)) }
+body.themed .preset-row:hover { background: var(--PresetBrowserHighlight, var(--chip)) }
+body.themed .preset-row:has(.patch[aria-current=true]) { background: var(--PresetBrowserSelect, var(--accent)) }
+body.themed #bank .patch { color: var(--ink) }
+body.themed #catalog .favorite[aria-pressed=true] svg { fill: var(--FavoriteSelected); stroke: var(--FavoriteSelected) }
+body.themed :is(.popup, #library-menu, .we-menu, .filter-picker, .destination-picker, .table-picker) {
+  color: var(--PopupMenuText, var(--ink));
+  background: var(--PopupMenuBackground, var(--chip));
+  border-color: var(--PopupMenuBorder, var(--muted));
+}
+body.themed .table-picker { background: var(--PopupBrowserBackground, var(--well)) }
+body.themed .picker-head input { background: var(--PopupBrowserSearchBackground, var(--chip)) }
+body.themed :is(.table-picker, .filter-picker, .destination-picker) .chosen,
+body.themed :is(.popup, #library-menu, .we-menu) button:is(:hover, :focus-visible, [aria-pressed=true]) {
+  background: var(--PopupMenuSelection, var(--accent));
+  color: var(--PopupMenuSelectionText, var(--light));
+}
+body.themed .wave-editor {
+  --we-dark: var(--well);
+  --we-gray: var(--PanelBody);
+  --we-purple: var(--WavetableOrganizerKeyframeSelected, var(--accent));
+  background: var(--bg);
+  color: var(--ink);
+}
+body.themed .effect-choice[aria-pressed=false] { border-color: var(--PanelBorder, transparent) }
+body.themed .effect-choice[aria-pressed=true] { background: var(--PanelBody) }
+body.themed .effect-choice[aria-pressed=true] svg { color: var(--IconSelected, var(--accent)) }
+body.themed :is(#search, .popup input, .we-save input) {
+  background: var(--TextEditorBackground, var(--chip));
+  color: var(--TextEditorText, var(--ink));
+  border-radius: var(--TextEditorRounding, 4px);
+}
+body.themed :is(#bank-submit, #cloud-dialog .confirm) {
+  background: var(--UiActionButtonBackground, var(--accent));
+  color: var(--UiActionButtonText, var(--ink));
+}
+body.themed .chart.playing:after, body.themed .wave-panel.playing:after {
+  background: linear-gradient(90deg, transparent max(0%, 100% - 48px), color-mix(in srgb, var(--LineColor) 25%, transparent));
+  border-color: var(--LineColor);
+}
+body.themed .track.metering .left-position { background: var(--ModulationMeterLeft, var(--accent)) }
+body.themed .track.stereo-meter .right-position { background: var(--ModulationMeterRight, var(--accent)) }

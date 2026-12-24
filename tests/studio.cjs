@@ -88,6 +88,29 @@ module.exports = async (page) => {
     await click("Open UI")
     await pause(1000)
     await gui.locator(".knob").first().waitFor()
+    if (process.argv[2] === "studio-catalog") {
+      await gui.locator("#browse").click()
+      const search = gui.locator("#search")
+      for (const name of ["SEQ The Cube", "SCP Orbit"]) {
+        await search.fill(name)
+        const row = gui.locator('.patch[data-cloud="remote"]').filter({hasText:name}).first()
+        await row.waitFor({timeout:20000})
+        const title = await row.locator("b").textContent()
+        await row.click()
+        await gui.locator("#cloud-dialog .confirm").click()
+        await gui.locator("#name").getByText(title,{exact:true}).waitFor({timeout:60000})
+        await gui.getByLabel("Preview note 60",{exact:true}).hover()
+        await page.mouse.down()
+        await pause(900)
+        const level = await peak()
+        await page.mouse.up()
+        console.log("Studio catalog",title,level)
+        assert(Number.isFinite(level) && level > 0.00001)
+      }
+      await search.fill("")
+      await page.screenshot({path:"build/studio-catalog.png"})
+      return
+    }
     if (process.env.VIRTUAL_TEST_PRESET) {
       const fs = require("node:fs")
       const path = process.env.VIRTUAL_TEST_PRESET

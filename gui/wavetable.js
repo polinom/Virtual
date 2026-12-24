@@ -1,7 +1,7 @@
+import { themePaint, themeColor } from "./theme.js"
 import { makeTable, importTable, tables } from "./tones.js"
 const N = 2048,
   bins = 128,
-  purple = "#af89ff",
   prefix = "virtual.wave."
 function register(map, data) {
   const name = data.name
@@ -357,18 +357,18 @@ export async function openWavetable(ui, index, user) {
     }
     ctx.beginPath()
     samples.forEach((v, i) => ctx.lineTo((i * w) / (N - 1), h * (0.5 - 0.495 * v)))
-    ctx.strokeStyle = purple
+    ctx.strokeStyle = themePaint(ctx, "WavetableEditor", "LineColor", "#af89ff")
     ctx.lineWidth = 2.5
     ctx.stroke()
     ctx.lineTo(w, h / 2)
     ctx.lineTo(0, h / 2)
-    ctx.fillStyle = "#ae8aff70"
+    ctx.fillStyle = themePaint(ctx, "WavetableEditor", "LineFillColor", "#ae8aff70")
     ctx.fill()
     for (const canvas of [mag, phase]) {
       const a = canvas.getContext("2d"),
         height = canvas.height
       a.clearRect(0, 0, w, height)
-      a.fillStyle = purple
+      a.fillStyle = themeColor("WavetableEditor", "BarColor", "#af89ff")
       for (let i = 1; i <= bins; i++) {
         const level =
           canvas === mag

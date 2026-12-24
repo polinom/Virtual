@@ -147,6 +147,194 @@ export const samples = [
   },
 }))
 
+// Generate PCM only on selection or export. A seeded source makes an entry
+// repeatable without shipping recordings or retaining a decoded sample bank.
+const rate = 32000
+function noise(seed) {
+  return () => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    return seed / 2147483648 - 1
+  }
+}
+function lowPass(hz) {
+  const k = 1 - Math.exp(-tau * hz / rate)
+  let y = 0
+  return x => (y += k * (x - y))
+}
+// Constant-peak bandpass for wind, droplets and vocal formants.
+function band(hz, width) {
+  const r = Math.exp(-Math.PI * width / rate)
+  const a = 2 * r * Math.cos(tau * hz / rate)
+  const b = r * r
+  let y1 = 0, y2 = 0, x1 = 0, x2 = 0
+  return x => {
+    const y = (1 - b) * 0.5 * (x - x2) + a * y1 - b * y2
+    x2 = x1
+    x1 = x
+    y2 = y1
+    y1 = y
+    return y
+  }
+}
+function pink() {
+  // Weight octave-spaced low passes to give each octave equal energy.
+  const octaves = Array.from({ length: 11 }, (_, i) => {
+    const filter = lowPass(16 * 2 ** i)
+    const gain = 2 ** (-i / 2)
+    return x => gain * filter(x)
+  })
+  return x => {
+    let sum = 0
+    for (const filter of octaves) sum += filter(x)
+    return sum
+  }
+}
+function wind(whistle) {
+  const rumble = lowPass(105), air = band(580, 410), pipe = band(920, 34)
+  return (t, x) => {
+    const gust = 0.54 + 0.31 * sin(t / 4) + 0.14 * sin(0.75 * t + 0.4) + 0.06 * sin(2.5 * t)
+    return gust * (rumble(x) + 0.32 * air(x) + (whistle ? 3 * gust * pipe(x) : 0))
+  }
+}
+function rain(drops, bright) {
+  const mist = band(bright ? 5300 : 2400, 3400), wash = lowPass(750)
+  const splash = band(1200, 470)
+  let phase = 0, pitch = 0, level = 0
+  return (t, x, rand) => {
+    if (rand() < 2 * drops / rate - 1) {
+      pitch = (bright ? 3200 : 1550) * (1 + 0.55 * rand()) / rate
+      level = 0.3 + 0.25 * rand()
+      phase = 0
+    }
+    phase += pitch
+    pitch = Math.min(0.42, pitch * 1.0008)
+    level *= 0.995
+    return (drops > 100 ? 0.42 : 0.13) * (mist(x) + wash(x)) +
+      level * (sin(phase) + 3 * splash(x))
+  }
+}
+function engine(idle, rev, diesel = false) {
+  const exhaust = lowPass(330), body = band(diesel ? 105 : 160, 80)
+  let phase = 0
+  return (t, x) => {
+    // Four-stroke, four-cylinder firing pulses and a shared crank harmonic.
+    const throttle = (0.5 - 0.5 * Math.cos(tau * t / 4)) ** 2
+    const rpm = idle + rev * throttle + 13 * sin(1.75 * t) + 6 * sin(3 * t)
+    phase += rpm / (30 * rate)
+    const pulse = Math.max(0, sin(phase)) ** (diesel ? 18 : 6)
+    const motor = pulse * (1 + 0.26 * sin(phase / 4) + (diesel ? 0.65 : 0.2) * x)
+    return (0.6 + rpm / 5000) * (0.3 * sin(phase) + sin(phase * 2) * 0.16 +
+      body(motor) + exhaust(motor + 0.45 * x) + 0.05 * sin(phase * 5))
+  }
+}
+function voices(mode, rand) {
+  const whisper = mode === "whisper", crowd = mode === "crowd"
+  const singers = Array.from({ length: crowd ? 7 : whisper ? 1 : 4 }, (_, i) => {
+    const freq = crowd ? 172 + 65 * rand() : 261.6256 * (1 + 0.009 * rand())
+    const shape = mode === "oo" ? [345, 850, 2350] : [780, 1190, 2750]
+    const scale = 1 + rand() * (crowd ? 0.24 : 0.06)
+    const [a, b, c] = shape.map((hz, j) => band(hz * scale, [105, 135, 230][j]))
+    const offset = rand(), speed = 4.8 + 0.6 * rand()
+    let phase = offset
+    return (t, x) => {
+      const syllable = 0.5 + 0.5 * sin(t * (2 + 0.33 * i) + offset)
+      phase += freq / rate * (1 + 0.005 * sin(speed * t + offset) + (crowd ? 0.16 * syllable : 0))
+      const source = whisper ? x : (phase - Math.floor(phase) - 0.5) + 0.055 * x
+      const gain = whisper || crowd ? syllable ** 2 : 0.8 + 0.2 * sin(t * 0.5 + offset)
+      return gain * (a(source) + 0.68 * b(source) + (whisper ? 1 : 0.32) * c(source))
+    }
+  })
+  return (t, x) => {
+    let sum = 0
+    for (const singer of singers) sum += singer(t, x)
+    return sum
+  }
+}
+function texture(folder, name, create, stereo = true) {
+  return { folder, name, make() {
+    const length = rate * 4, fade = rate / 8
+    function channel(seed) {
+      const rand = noise(seed)
+      const next = create(rand)
+      const audio = new Float32Array(length + fade)
+      let mean = 0
+      for (let i = 0; i < audio.length; i++) {
+        const x = next((i - fade) / rate, rand(), rand)
+        audio[i] = x
+        mean += x
+      }
+      mean /= audio.length
+      // Blend into the pre-roll so that the wrap continues at the next sample.
+      const loop = audio.subarray(fade)
+      for (let i = 0; i < fade; i++) {
+        const angle = i * Math.PI / (2 * fade)
+        const j = length - fade + i
+        loop[j] = mean + (loop[j] - mean) * Math.cos(angle) + (audio[i] - mean) * Math.sin(angle)
+      }
+      for (let i = 0; i < length; i++) loop[i] -= mean
+      return loop
+    }
+    const seed = [...name].reduce((s, c) => Math.imul(s, 31) + c.charCodeAt(0), 123)
+    const left = channel(seed), right = stereo ? channel(seed ^ 0x523ab9) : null
+    let peak = 0, power = 0
+    for (const buffer of right ? [left, right] : [left]) {
+      for (const v of buffer) {
+        peak = Math.max(peak, Math.abs(v))
+        power += v * v
+      }
+    }
+    const gain = 32767 * Math.min(0.85 / peak, 0.16 / Math.sqrt(power / (length * (stereo ? 2 : 1))))
+    const pcm = buffer => encode(Int16Array.from(buffer, v => Math.round(v * gain)))
+    const data = { name, length, sample_rate: rate, samples: pcm(left) }
+    if (right) data.samples_stereo = pcm(right)
+    return data
+  } }
+}
+
+samples.push(
+  texture("Noise", "Pink Noise", () => {
+    const color = pink()
+    return (_, x) => color(x)
+  }, false),
+  texture("Noise", "Brown Noise", () => {
+    const brown = lowPass(15)
+    return (_, x) => brown(x)
+  }, false),
+  texture("Noise", "Violet Noise", () => {
+    let last = 0
+    return (_, x) => {
+      const diff = x - last
+      last = x
+      return diff
+    }
+  }, false),
+  texture("Weather", "Wind Gusts", () => wind(false)),
+  texture("Weather", "Whistling Wind", () => wind(true)),
+  texture("Weather", "Light Rain", () => rain(28, true)),
+  texture("Weather", "Heavy Rain", () => rain(175, false)),
+  texture("Weather", "Rain on Glass", () => rain(68, true)),
+  texture("Weather", "Distant Thunder", () => {
+    const bass = lowPass(95), boom = band(49, 28)
+    return (t, x) => (0.12 + Math.exp(-Math.abs(t - 1) * (t < 1 ? 14 : 1.6))) *
+      (bass(x) + 2 * boom(x)) * (1 + 0.25 * sin(t * 6))
+  }),
+  texture("Air", "Blowing Air", () => {
+    const breath = band(1150, 950), hiss = band(4400, 2200)
+    return (t, x) => (0.6 + 0.36 * sin(t / 4)) * (breath(x) + 0.27 * hiss(x))
+  }),
+  texture("Air", "Bottle Blow", () => {
+    const tone = band(261.63, 12), breath = band(700, 620)
+    return (t, x) => (tone(x) + 0.06 * breath(x)) * (0.56 + 0.42 * sin(t / 2))
+  }, false),
+  texture("Engines", "Car Engine Idle", () => engine(850, 60), false),
+  texture("Engines", "Car Engine Rev", () => engine(920, 3800), false),
+  texture("Engines", "Diesel Rumble", () => engine(670, 90, true), false),
+  texture("Voices", "Choir Ah", rand => voices("ah", rand)),
+  texture("Voices", "Choir Ooh", rand => voices("oo", rand)),
+  texture("Voices", "Whisper", rand => voices("whisper", rand)),
+  texture("Voices", "Crowd Murmur", rand => voices("crowd", rand)),
+)
+
 // Import local assets lazily. The file handles stay in this editor session.
 // Older Vital banks used numbered components, bipolar lines and float PCM.
 function convertPCM(encoded, toFloat) {

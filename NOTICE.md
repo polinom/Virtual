@@ -1,4 +1,4 @@
-# Virtual 0.3.14 preview
+# Virtual 0.3.22 preview
 
 Virtual is a modified, independent GPLv3 WebCLAP instrument. No affiliation or endorsement is implied. The license and third-party notices accompany the module. Distribute the corresponding source archive with the module.
 
@@ -7,6 +7,14 @@ Virtual is a modified, independent GPLv3 WebCLAP instrument. No affiliation or e
 * [CLAP headers at a47f6ba](https://github.com/free-audio/clap/tree/a47f6badb49d948fd009998f28309cdab78979c9) are provided under the MIT license in `vendor/clap/LICENSE`.
 * The new platform adapter, preset mapping, host integration, editor, tests and build scripts were added on 18 December 2026. See `LICENSE` for the GNU GPL version 3. The build omits the desktop application, accounts, web services and factory library.
 
+* Virtual 0.3.22 imports Vital palette themes locally in Advanced → Display.
+* Virtual 0.3.21 aligns the stereo Analysis waveform to the played note and corrects spectrum clipping, decay and grid spacing.
+* Virtual 0.3.20 groups Matrix destinations in a two-column picker and adds a stereo headphones icon.
+* Virtual 0.3.19 adds 18 loopable SMP sounds and stereo WAV bank export.
+* Virtual 0.3.18 keeps keyboard focus on the selected preset and removes clipped row outlines.
+* Virtual 0.3.17 speeds up preset switching, graph traversal, spectral interpolation and bank browsing.
+* Virtual 0.3.16 avoids redundant openDAW autosaves on keyboard previews.
+* Virtual 0.3.15 adds on-demand bank and individual preset downloads. Catalog content is separate from this distribution.
 * Virtual 0.3.14 captures both oscillator channels for stereo wavetable previews and updates modulation feedback in the editor.
 * Virtual 0.3.13 adds stack styles and legacy stack migration, corrects positive pulse saturation in the oscillator, updates random LFO endpoints on stereo switches and adds stereo phase and filter displays.
 * Virtual 0.3.11 adds per-route slew controls to the engine parameter list and modulation connection processor.

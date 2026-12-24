@@ -1,3 +1,4 @@
+import { themeColor } from "./theme.js"
 import { effectColor } from "./rack.js"
 
 // Modulation sources stay visible while the destination panel is off screen.
@@ -10,7 +11,8 @@ function destinationColor(key, routes, seen = new Set()) {
     if (next) return destinationColor(next, routes, seen)
   }
   if (/^filter_[12]_/.test(key)) return "var(--filter-color)"
-  if (/^(env|lfo|random)_/.test(key)) return "var(--mint)"
+  const part = { env: "Envelope", lfo: "Lfo", random: "RandomLfo", sample: "Sample" }[key.split("_")[0]]
+  if (part) return themeColor(part, "RotaryColor", part === "Sample" ? "var(--osc-color)" : "var(--mint)")
   return effectColor(key) ?? "var(--osc-color)"
 }
 

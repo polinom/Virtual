@@ -1,3 +1,4 @@
+import { themeColor } from "./theme.js"
 import { openWavetable, restoreTables } from "./wavetable.js"
 import { tables, samples, importTable, importWav } from "./tones.js"
 let menu,
@@ -87,7 +88,7 @@ function chooser(ui, index, name) {
     const key = "com.polinom.virtual." + (sample ? "samples" : "tables")
     let favorites = new Set(),
       folder =
-        typeof initial === "string" ? initial : (entries.find((e) => e.name === name)?.folder ?? "All"),
+        typeof initial === "string" ? initial : sample ? "All" : (entries.find((e) => e.name === name)?.folder ?? "All"),
       current = name,
       matching = []
     try {
@@ -244,15 +245,17 @@ export function wavePanel(ui, index) {
     const a = (enabled && current) || at(value(k))
     const split = enabled && right && (ui.splitValue(k) || right.some((v, i) => Math.abs(v - a[i]) > 1e-5))
     const channels = split ? [a, right] : [a]
-    const colors = split ? ["#1de9b6", "#40c4ff"] : ["#ac88ff"]
+    const colors = split
+      ? [themeColor("Oscillator", "ModulationMeterLeft", "#1de9b6"), themeColor("Oscillator", "ModulationMeterRight", "#40c4ff")]
+      : [themeColor("Oscillator", "LineColor", "#ac88ff")]
     const position = side => ui.channelValue(k, side) / 256
     view.textContent = ["3D", "2D", "SP"][value(mode)]
     if (value(mode) === 1) {
       const wave = row => Array.from(row, (y, j) => [j / (row.length - 1), 0.5 - 0.25 * y])
       if (!split) for (const [i, row] of history.slice(1).entries())
-        trace(c, wave(row), "rgba(181,148,255," + (0.35 - 0.06 * i) + ")", 0.5, 0.18, false)
+        trace(c, wave(row), themeColor("Oscillator", "LineFillColor", "rgba(181,148,255," + (0.35 - 0.06 * i) + ")"), 0.5, 0.18, false)
       channels.forEach((row, side) =>
-        trace(c, wave(row), colors[side], 0.5, enabled ? (split ? 0.3 : 0.63) : 0, false))
+        trace(c, wave(row), colors[side], 0.5, enabled ? (split ? 0.3 : 0.63) : 0, false, split ? undefined : "Oscillator"))
     } else if (value(mode) === 0) {
       const layer = (data, z, color, alpha) => {
         trace(c, Array.from(data, (y, i) => [
@@ -260,8 +263,8 @@ export function wavePanel(ui, index) {
           0.78 - 0.455 * z - 0.128 * y,
         ]), color, 0.78 - 0.455 * z, alpha, false)
       }
-      for (let i = 32; i >= 0; i--) layer(at(i * 8), i / 32, "#574682", 0.2)
-      channels.forEach((row, side) => layer(row, position(side), split ? colors[side] : "#bb99ff", 0.15))
+      for (let i = 32; i >= 0; i--) layer(at(i * 8), i / 32, themeColor("Oscillator", "Wavetable3dColor", "#574682"), 0.2)
+      channels.forEach((row, side) => layer(row, position(side), split ? colors[side] : themeColor("Oscillator", "LineColor", "#bb99ff"), 0.15))
     } else {
       channels.forEach((row, side) => {
         ctx.fillStyle = colors[side]
@@ -307,7 +310,7 @@ export function samplePanel(ui) {
     ),
     "#aa89ff",
     0.64,
-    0.65,
+    0.65, true, "Sample",
   )
   return group("wave-panel", c, chooser(ui, -1, patch.sample))
 }

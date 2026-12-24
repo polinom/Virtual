@@ -23,7 +23,7 @@ function play() {
   return signal
 }
 assert.equal(tables.length, 42)
-assert.equal(samples.length, 18)
+assert.equal(samples.length, 36)
 for (const table of tables) {
   const data = table.make()
   const state = send({ asset: "table", index: 0, data })
@@ -39,7 +39,21 @@ set("sample_on", 1)
 set("osc_1_on", 0)
 h.process()
 for (const sample of samples) {
-  const state = send({ asset: "sample", index: 0, data: sample.make() })
+  const data = sample.make()
+  const state = send({ asset: "sample", index: 0, data })
+  if (data.sample_rate === 32000) {
+    assert.deepEqual(sample.make(), data)
+    h.save()
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(h.state)).settings.sample, data)
+    for (const channel of [data.samples, data.samples_stereo].filter(Boolean)) {
+      const pcm = new Int16Array(Uint8Array.from(Buffer.from(channel, "base64")).buffer)
+      assert.equal(pcm.length, 4 * data.sample_rate)
+      assert(pcm.every(x => Math.abs(x) < 28000))
+      let maxStep = 0
+      for (let i = 1; i < pcm.length; i++) maxStep = Math.max(maxStep, Math.abs(pcm[i] - pcm[i-1]))
+      assert(Math.abs(pcm.at(-1) - pcm[0]) <= maxStep, sample.name)
+    }
+  }
   assert.equal(state.sample, sample.name)
   play()
 }
@@ -51,7 +65,7 @@ for (const name of fx) {
   play()
   assert.equal(send({ capture: true }).captured.settings[name + "_on"], 1)
 }
-console.log("PASS: rendered 42 original tables, 18 samples and all nine effect switches")
+console.log("PASS: rendered 42 original tables, 36 samples and all nine effect switches")
 // Compare a held note well after cutoff smoothing, with phases fixed.
 const rms = (a) => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length)
 for (const [asset, bank] of [

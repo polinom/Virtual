@@ -356,7 +356,7 @@ multi.open()
 multi.send(extra)
 assert.equal(multi.messages.at(-1).name, extra.preset_name, multi.messages.at(-1).error)
 const oversized = structuredClone(extra)
-oversized.settings.wavetables[2].groups[0].components[0].audio_file = Buffer.alloc(524289 * 2).toString(
+oversized.settings.wavetables[2].groups[0].components[0].audio_file = Buffer.alloc(1200001 * 2).toString(
   "base64",
 )
 multi.send(oversized)
@@ -383,3 +383,64 @@ assert.equal(data(multi.state).preset_name, "Init")
 multi.close()
 multi.release()
 console.log("PASS: generated components, editor changes and reset")
+
+// The openDAW bridge requests state after 40 blocks of quiet. Studio also
+// asks at 250 ms. Check both without depending on wall-clock performance.
+async function auditionPath(editor) {
+  const host = await load(files)
+  host.open()
+  host.send({ synth_version:"1.5.5", preset_name:"Preview", settings:{osc_1_random_phase:0} })
+  const id = host.messages.at(-1).params.find(([k]) => k === "osc_1_level")[1]
+  host.render(128 * 48)
+  host.save()
+  const before = host.state.slice()
+  const audio = []
+  for (const [key, velocity] of [[60, 0.8], [60, 0], [64, 0.8], [64, 0]]) {
+    host.saveRequested = false
+    if (editor) host.send({ note: velocity ? key : -1 })
+    else host.note(key, velocity)
+    for (let i=0; i<100; i++) {
+      host.process()
+      audio.push(...host.left, ...host.right)
+      if (i === 39) assert.equal(!!host.saveRequested, editor)
+      if (editor && (i === 39 || i === 93)) {
+        // The bridge copies every state chunk with Uint8Array.slice before
+        // deduplication. Even an identical full write would stall rendering.
+        const slice = Uint8Array.prototype.slice
+        let copied = 0
+        try {
+          Uint8Array.prototype.slice = function (...args) {
+            copied += this.byteLength
+            return slice.apply(this, args)
+          }
+          host.save()
+        } finally { Uint8Array.prototype.slice = slice }
+        assert.equal(copied, 0)
+        assert.deepEqual(host.state, before)
+      }
+    }
+  }
+  if (editor) {
+    host.send({ note:60 })
+    host.send({ id, value:0.25 })
+    host.send({ note:-1 })
+    host.save()
+    assert.equal(data(host.state).settings.osc_1_level, 0.25)
+    host.send({ note:62 })
+    host.set(id, 0.5)
+    host.process()
+    host.save()
+    assert.equal(data(host.state).settings.osc_1_level, 0.5)
+    host.send({ note:-1 })
+    host.send({ macroLabel:1, label:"After preview" })
+    host.save()
+    assert.equal(data(host.state).macro1, "After preview")
+  }
+  host.close()
+  host.release()
+  return Float32Array.from(audio)
+}
+const fromEditor = await auditionPath(true)
+assert(rms(fromEditor)>0.001)
+assert.deepEqual(fromEditor, await auditionPath(false))
+console.log("PASS: identical preview and host audio, no redundant preview state copies, edits saved")

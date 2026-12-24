@@ -37,9 +37,18 @@ async function storage(operation) {
   }
 }
 
-// Virtual's generated sample library contains mono 16-bit PCM.
+// Virtual's generated sample library uses mono or stereo 16-bit PCM.
 function wav(sample) {
-  const pcm = Uint8Array.from(atob(sample.samples), (x) => x.charCodeAt(0))
+  const channels = sample.samples_stereo ? [sample.samples, sample.samples_stereo] : [sample.samples]
+  const stride = channels.length * 2
+  const pcm = new Uint8Array(sample.length * stride)
+  channels.forEach((encoded, channel) => {
+    const bytes = atob(encoded)
+    for (let i = 0, j = channel * 2; i < bytes.length; i += 2, j += stride) {
+      pcm[j] = bytes.charCodeAt(i)
+      pcm[j + 1] = bytes.charCodeAt(i + 1)
+    }
+  })
   const header = new DataView(new ArrayBuffer(44))
   const tag = (i, s) => new Uint8Array(header.buffer, i, s.length).set(new TextEncoder().encode(s))
   tag(0, "RIFF")
@@ -47,10 +56,10 @@ function wav(sample) {
   tag(8, "WAVEfmt ")
   header.setUint32(16, 16, true)
   header.setUint16(20, 1, true)
-  header.setUint16(22, 1, true)
+  header.setUint16(22, channels.length, true)
   header.setUint32(24, sample.sample_rate, true)
-  header.setUint32(28, sample.sample_rate * 2, true)
-  header.setUint16(32, 2, true)
+  header.setUint32(28, sample.sample_rate * stride, true)
+  header.setUint16(32, stride, true)
   header.setUint16(34, 16, true)
   tag(36, "data")
   header.setUint32(40, pcm.length, true)
@@ -84,8 +93,7 @@ async function unpack(input, progress) {
     const key = type + "/" + path.toLowerCase()
     if (seen.has(key)) throw Error("Duplicate bank entry: " + path)
     seen.add(key)
-    const exportOnly = type === 0 && member.size > 4194304
-    if (member.size > (type === 0 || type === 3 ? 8 : 4) * 1024 * 1024) {
+    if (member.size > (type === 0 ? 16 : type === 3 ? 8 : 4) * 1024 * 1024) {
       skipped++
       continue
     }
@@ -101,7 +109,7 @@ async function unpack(input, progress) {
           (!data?.settings ||
             typeof data.settings !== "object" ||
             Array.isArray(data.settings) ||
-            !data.synth_version?.startsWith("1."))
+            (!data.synth_version?.startsWith("1.") && data.synth_version !== "0.8.6"))
         )
           throw Error()
         if (type === 1 && (!Array.isArray(data?.groups) || !data.groups.length)) throw Error()
@@ -131,14 +139,14 @@ async function unpack(input, progress) {
       skipped++
       continue
     }
-    items.push({ file, type, path, line, exportOnly })
+    items.push({ file, type, path, line })
   }
   if (!items.length) throw Error("No supported presets, wavetables, LFOs or samples in this bank.")
   const name = clean(roots.size === 1 ? [...roots][0] : input.name.replace(/\.[^.]+$/, "")) || "Imported"
   return { items, name, skipped }
 }
 
-export function createBanks({ entries, describe, view, refresh, render, warn, linePresets, capture, save }) {
+export function createBanks({ entries, describe, view, refresh, render, warn, linePresets, capture, cloud, save }) {
   const banks = new Map()
   const dialog = $("#bank-dialog"),
     title = $("#bank-title"),
@@ -159,8 +167,7 @@ export function createBanks({ entries, describe, view, refresh, render, warn, li
   async function install(bank) {
     const presets = []
     const assets = []
-    for (const { file, type, path, line, exportOnly } of bank.items) {
-      if (exportOnly) continue
+    for (const { file, type, path, line } of bank.items) {
       const id = bank.id + "/" + path
       if (type === 0) {
         presets.push({ ...(await describe(file)), id, folder: bank.id, folderName: bank.name, path })
@@ -248,15 +255,7 @@ export function createBanks({ entries, describe, view, refresh, render, warn, li
       refresh(hasPresets ? bank.id : undefined)
       render()
       const notices = []
-      const large = bank.items.filter((item) => item.exportOnly).length
-      if (large)
-        notices.push(
-          large +
-            " oversized " +
-            (large === 1 ? "preset" : "presets") +
-            " retained for re-export only (4 MiB playback limit).",
-        )
-      if (!hasPresets && bank.items.length > large)
+      if (!hasPresets)
         notices.push(bank.name + " added to the relevant sound selectors.")
       if (bank.skipped)
         notices.push(
@@ -278,14 +277,15 @@ export function createBanks({ entries, describe, view, refresh, render, warn, li
   function options() {
     const { folder, visible, selected } = view()
     const groups = new Map()
-    for (const entry of entries.values()) groups.set(entry.folder, entry.folderName)
+    for (const entry of entries.values())
+      if (!entry.pack || cloud.has(entry)) groups.set(entry.folder, entry.folderName)
     for (const bank of banks.values()) groups.set(bank.id, bank.name)
     if ([...local.tables.values(), ...local.samples.values()].some((item) => item.standalone))
       groups.set("assets", "Local assets")
     source.replaceChildren(
       ...[
         ...groups,
-        ["view", "Filtered presets (" + visible.length + ")"],
+        ["view", "Filtered presets (" + visible.filter(e => !e.pack || cloud.has(e)).length + ")"],
         ["current", "Current sound with edits"],
       ].map(([id, label]) => new Option(label, id)),
     )
@@ -319,10 +319,11 @@ export function createBanks({ entries, describe, view, refresh, render, warn, li
     } else {
       for (const entry of id === "view" ? view().visible : entries.values()) {
         if (id !== "view" && entry.folder !== id) continue
+        if (entry.pack && !cloud.has(entry)) continue
         add(
           0,
           entry.path || entry.file?.name || fileName(entry.name, 0),
-          () => entry.file || json(entry.data),
+          () => entry.pack ? cloud.read(entry) : entry.file || json(entry.data),
           true,
         )
       }
@@ -457,7 +458,7 @@ export function createBanks({ entries, describe, view, refresh, render, warn, li
         data.preset_name = name
         const id = "saved/" + name
         if (entries.has(id)) throw Error("That preset already exists. Choose another name.")
-        if (json(data).size > 4194304) throw Error("Preset exceeds 4 MiB.")
+        if (json(data).size > 16777216) throw Error("Preset exceeds 16 MiB.")
         const entry = {
           saved: true,
           id,

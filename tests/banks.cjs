@@ -33,7 +33,7 @@ module.exports = async (page, inner) => {
     await loc("bank-types").locator("button").nth(i).click()
     await click("bank-all")
   }
-  assert.equal(await loc("bank-count").textContent(), "77 selected")
+  assert.equal(await loc("bank-count").textContent(), "95 selected")
   await loc("bank-types").locator("button").first().click()
   await page.screenshot({ path: "build/bank-export.png" })
   await download("build/Virtual Essentials.vitalbank")
@@ -61,7 +61,14 @@ module.exports = async (page, inner) => {
   await page.keyboard.press("Escape")
   await inner.locator(".sampler .table-name").click()
   await inner.locator(".table-folders").getByText("Virtual Essentials", { exact: true }).click()
-  assert.equal(await inner.locator(".wt-name").count(), 18)
+  assert.equal(await inner.locator(".wt-name").count(), 36)
+  await inner.locator(".wt-name").getByText("Heavy Rain", { exact: true }).click()
+  await inner.locator(".sampler .table-name").filter({ hasText: "Heavy Rain" }).waitFor()
+  assert(await page.evaluate(() => {
+    host.send({capture:true})
+    const sample = host.messages.at(-1).captured.settings.sample
+    return sample.samples_stereo && sample.samples !== sample.samples_stereo && sample.length === 128000
+  }))
   await inner.locator(".wt-name").getByText("Wood Tap", { exact: true }).click()
   await inner.locator(".sampler .table-name").first().filter({ hasText: "Wood Tap" }).waitFor()
   await page.keyboard.press("Escape")
@@ -95,7 +102,7 @@ with zipfile.ZipFile("build/titles.vitalbank","w") as z:
 with zipfile.ZipFile("build/subset.vitalbank") as z:
  assert z.namelist()==["Virtual Starter/Presets/Velvet Tines.vital"]
 with zipfile.ZipFile("build/Virtual Essentials.vitalbank") as a, zipfile.ZipFile("build/round-trip.vitalbank") as b:
- assert len(a.namelist())==len(b.namelist())==77
+ assert len(a.namelist())==len(b.namelist())==95
  assert not a.testzip() and not b.testzip()
  for path in a.namelist():
   assert a.read(path)==b.read(path.replace("Virtual Essentials/","Round Trip/",1))
@@ -121,13 +128,17 @@ for name,offset,value in [("damaged",16,1),("huge",24,268435457)]:
     ["bad-bank", /Unsafe bank path/],
     ["damaged", /Damaged bank entry/],
     ["huge", /256 MiB/],
-    ["large", /retained for re-export/],
   ]) {
     await load("build/" + file + ".vitalbank")
     await loc("notice").filter({ hasText: match }).waitFor()
     assert.equal(await loc("name").textContent(), "Glass test")
     await loc("notice").click()
   }
+  await load("build/large.vitalbank")
+  await folder("Large").waitFor()
+  await loc("choices").getByText("Big", { exact:true }).click()
+  await loc("name").getByText("Glass test").waitFor()
+  await folder("Bank Ü").click()
   await action("export-bank")
   await loc("bank-source").selectOption("bank/Large")
   await download("build/large-again.vitalbank")
@@ -183,6 +194,6 @@ for f in ["current","user"]:
     }
   }
   console.log(
-    "PASS: bank export/import, 77 byte-matched files, picker assets, persistence, removal, malformed paths and live edits",
+    "PASS: bank export/import, 95 byte-matched files, picker assets, persistence, removal, malformed paths and live edits",
   )
 }

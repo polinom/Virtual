@@ -8,7 +8,7 @@ OBJECTS := build/synthesis.o build/common.o build/patch.o build/plugin.o build/c
 MODULE := build/Virtual.wclap/module.wasm
 $(MODULE): $(OBJECTS)
 	mkdir -p $(@D)
-	$(CXX) -O3 -msimd128 -fwasm-exceptions --no-entry -sSTANDALONE_WASM -sEXPORTED_FUNCTIONS=_malloc,_free,_clap_entry -sALLOW_TABLE_GROWTH -sINITIAL_MEMORY=134217728 -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=536870912 -sSTACK_SIZE=4194304 -Wl,--export-table $^ -o $@
+	$(CXX) -O3 -msimd128 -fwasm-exceptions --no-entry -sSTANDALONE_WASM -sEXPORTED_FUNCTIONS=_malloc,_free,_clap_entry -sALLOW_TABLE_GROWTH -sINITIAL_MEMORY=134217728 -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=805306368 -sSTACK_SIZE=4194304 -Wl,--export-table $^ -o $@
 build/synthesis.o: $(S)/unity_build/synthesis.cpp
 build/%.o: src/%.cpp
 	mkdir -p $(@D)
@@ -21,7 +21,7 @@ build/synthesis.o:
 .PHONY: all test package
 all: package
 package: $(MODULE)
-	cp gui/index.html gui/editor.js gui/library.js gui/style.css gui/library.css gui/synth.css gui/tones.js gui/tables.js gui/rack.js gui/assignments.js gui/banks.js gui/zip.js gui/wavetable.js gui/wavetable.css build/Virtual.wclap/
+	cp gui/index.html gui/editor.js gui/theme.js gui/theme.css gui/library.js gui/catalog.js gui/style.css gui/library.css gui/synth.css gui/tones.js gui/tables.js gui/rack.js gui/assignments.js gui/banks.js gui/zip.js gui/wavetable.js gui/wavetable.css build/Virtual.wclap/
 	python3 package.py
 
 OPENDAW ?= ..

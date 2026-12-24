@@ -1,3 +1,5 @@
+import { themePaint } from "./theme.js"
+import { createCatalog } from "./catalog.js"
 import bank from "./bank.js"
 import { createBanks } from "./banks.js"
 
@@ -7,7 +9,7 @@ const starter = "Virtual Starter"
 const byText = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" })
 const text = (value) => (typeof value === "string" ? value : "")
-const fileLimit = 4194304
+const fileLimit = 16777216
 
 function element(tag, label, cls) {
   const node = document.createElement(tag)
@@ -92,7 +94,7 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
   const back = [],
     forward = []
   let favorites = readFavorites()
-  let selected, patch, pending, capturing
+  let selected, patch, pending, capturing, queued, loadingRow
   let folder = "all",
     sort = "date",
     ascending = false,
@@ -161,6 +163,17 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
     $("#styles").append(button)
   }
 
+  const cloud = createCatalog(banks => {
+    const scroll = $("#folders").scrollTop
+    for (const [id, entry] of entries) if (entry.pack) entries.delete(id)
+    for (const items of banks.values()) for (const item of items) entries.set(item.id, item)
+    if (folder.startsWith("cloud/") && !banks.has(folder)) folder = "all"
+    if (selected?.pack) selected = entries.get(selected.id)
+    folders()
+    $("#folders").scrollTop = scroll
+    refresh(false)
+  }, warn)
+
   function folders() {
     const names = new Map()
     for (const entry of entries.values()) names.set(entry.folder, entry.folderName)
@@ -173,12 +186,14 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
       const item = action("", () => {
         folder = id
         refresh()
+        cloud.select(id)
       })
       item.dataset.folder = id
       if (id === "favorites") item.append(star())
       else item.append(element("span", "", id === "all" ? "spacer" : "folder-icon"))
       item.append(element("span", label, "folder-name"))
       item.title = label
+      cloud.badge(item, cloud.group(id))
       return item
     })
     nodes.push(action("Open folder…", () => $("#directory").click(), "open-folder"))
@@ -201,7 +216,7 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
       if (folder === "favorites" ? !favorites.has(item.id) : folder !== "all" && folder !== item.folder)
         return false
       if (styles.size && !styles.has(item.style)) return false
-      const terms = [item.name, item.title, item.author, item.style].join(" ").toLowerCase()
+      const terms = [item.name, item.title, item.author, item.style, item.folderName].join(" ").toLowerCase()
       return words.every((word) => terms.includes(word))
     })
     visible.sort((a, b) => {
@@ -214,8 +229,24 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
       return ascending ? diff : -diff
     })
     const scroll = resetScroll ? 0 : list.scrollTop
-    const rows = visible.map((item) => {
+    drawRows(scroll, true)
+    $("#empty").hidden = visible.length > 0
+    $("#previous").disabled = $("#next").disabled = !visible.length
+  }
+
+  // Keep sorting, export and arrow navigation over the complete result set,
+  // but attach only a window of rows around the viewport for large banks.
+  let firstRow = -1
+  const rowHeight = parseFloat(getComputedStyle(list).getPropertyValue("--row"))
+  const windowSize = 120
+  function drawRows(scroll, force = false) {
+    const first = Math.min(Math.max(0, visible.length - windowSize),
+      Math.max(0, Math.floor(scroll / rowHeight / 30) * 30 - 30))
+    if (!force && first === firstRow) return
+    firstRow = first
+    const rows = visible.slice(first, first + windowSize).map((item) => {
       if (item.row) {
+        if (item.pack) cloud.badge(item.row.lastChild, [item])
         item.row.firstChild.setAttribute("aria-pressed", String(favorites.has(item.id)))
         item.row.lastChild.setAttribute("aria-current", String(selected === item))
         return item.row
@@ -234,14 +265,32 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
         element("span", item.author),
         element("span", date.format(item.date)),
       )
+      if (item.pack) {
+        cloud.badge(load, [item])
+      }
       row.append(favorite, load)
       item.row = row
       return row
     })
+    const spacer = count => {
+      const node = element("div", "")
+      node.style.height = count * rowHeight + "px"
+      return node
+    }
+    const remaining = visible.length - first - rows.length
+    if (first) rows.unshift(spacer(first))
+    if (remaining) rows.push(spacer(remaining))
     list.replaceChildren(...rows)
     list.scrollTop = scroll
-    $("#empty").hidden = visible.length > 0
-    $("#previous").disabled = $("#next").disabled = !visible.length
+    markPending()
+  }
+  list.addEventListener("scroll", () => drawRows(list.scrollTop))
+  function reveal() {
+    if (panel.hidden) return
+    const index = visible.indexOf(selected)
+    if (index < 0) return
+    if (!list.contains(selected.row)) drawRows(index * rowHeight)
+    selected.row.scrollIntoView({ block: "nearest" })
   }
   function clear() {
     folder = "all"
@@ -256,30 +305,64 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
 
   // Wait for the engine to validate a patch before changing selection or
   // recording history. Capture the current edits, not the original bank entry.
+  function markPending() {
+    loadingRow?.classList.remove("loading-preset")
+    const item = queued || pending?.item
+    loadingRow = entries.get(item?.id)?.row
+    loadingRow?.classList.add("loading-preset")
+  }
+  function finishChoice() {
+    pending = null
+    const next = queued
+    queued = null
+    markPending()
+    if (next) queueMicrotask(() => choose(next))
+  }
   async function choose(item, direction = 0) {
-    if (!patch || pending || capturing) return
+    if (!item || !patch || capturing || cloud.open()) return
+    if (pending) {
+      if (!direction && item.id) {
+        queued = item === pending.item ? null : item
+        markPending()
+      }
+      return
+    }
     release()
     pending = { item, direction }
+    markPending()
     try {
-      if (item.file) {
-        const bytes = await item.file.arrayBuffer()
+      const file = item.pack ? await cloud.file(item) : item.file
+      if (item.pack && !file) {
+        finishChoice()
+        return
+      }
+      if (file) {
+        const bytes = await file.arrayBuffer()
         const doc = JSON.parse(new TextDecoder().decode(bytes).replace(/\0$/, ""))
         if (!doc?.settings || !doc.synth_version) throw Error()
-        const title = fileTitle(doc.preset_name, item.file)
+        const title = fileTitle(doc.preset_name, file)
         pending.bytes =
           title === doc.preset_name
             ? bytes
             : new TextEncoder().encode(JSON.stringify({ ...doc, preset_name: title })).buffer
       }
-      message({ capture: true })
+      // History records already carry the 0x1e recall tag. Keep them
+      // opaque so a switch never parses the previous preset's PCM in JS.
+      if (item.record) parent.postMessage(item.record, "*")
+      else if (pending.bytes) {
+        const record = new Uint8Array(pending.bytes.byteLength + 1)
+        record[0] = 0x1e
+        record.set(new Uint8Array(pending.bytes), 1)
+        parent.postMessage(record.buffer, "*")
+      } else parent.postMessage(new TextEncoder().encode("\x1e" + JSON.stringify(item.data)), "*")
     } catch {
-      pending = null
+      finishChoice()
       warn("Could not read this preset. Try selecting the file again.")
     }
   }
   function step(delta) {
     if (!visible.length) return
-    const index = visible.indexOf(selected)
+    const index = visible.indexOf(queued || pending?.item || selected)
     const from = index < 0 && delta < 0 ? 0 : index
     choose(visible[(from + delta + visible.length) % visible.length])
   }
@@ -299,10 +382,10 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
       if (direction < 0) back.pop()
       else if (direction > 0) forward.pop()
       else forward.length = 0
-      destination.push({ id: selected?.id, data: saved })
+      destination.push({ id: selected?.id, record: saved })
       if (destination.length > 12) destination.shift()
       selected = entries.get(item.id)
-      pending = null
+      finishChoice()
       $("#undo").disabled = !back.length
       $("#redo").disabled = !forward.length
     } else if (!patch || patch.name !== next.name) {
@@ -315,11 +398,12 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
     $("#comments").textContent = patch.comments
     for (const el of [$("#preset-name"), $("#author")]) el.title = el.textContent
     list.querySelector('[aria-current="true"]')?.setAttribute("aria-current", "false")
-    const row = list.children[visible.indexOf(selected)]
-    if (row) {
-      row.lastChild.setAttribute("aria-current", "true")
-      if (!panel.hidden) row.scrollIntoView({ block: "nearest" })
-    }
+    selected?.row?.lastChild.setAttribute("aria-current", "true")
+    // Arrow navigation should move keyboard focus along with selection.
+    // Leave the search field and other controls alone while browsing.
+    const follow = switched && document.activeElement.matches("#choices .patch")
+    reveal()
+    if (follow && selected?.row?.isConnected) selected.row.lastChild.focus({ preventScroll: true })
   }
 
   function showMenu(open) {
@@ -334,7 +418,8 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
     release()
     fit()
     if (open) {
-      list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" })
+      cloud.refresh()
+      reveal()
       panel.tabIndex = -1
       panel.focus({ preventScroll: true })
     } else browse.focus({ preventScroll: true })
@@ -368,6 +453,7 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
       refresh()
     },
     capture,
+    cloud,
     save: (entry) => choose(entry),
   })
   $("#options").onclick = () => showMenu(menu.hidden)
@@ -400,7 +486,7 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
     }
     if (token !== indexing) return
     search.placeholder = "Search"
-    if (!imported.length) return warn("Choose readable .vital presets up to 4 MiB each.")
+    if (!imported.length) return warn("Choose readable .vital presets up to 16 MiB each.")
     for (const item of imported) {
       entries.set(item.id, item)
       if (selected?.id === item.id) selected = item
@@ -420,7 +506,7 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
     }
   }
   document.addEventListener("keydown", (e) => {
-    if ($("#bank-dialog").open) return
+    if ($("#bank-dialog").open || cloud.open()) return
     if (e.key === "Escape" && !menu.hidden) {
       showMenu(false)
       return
@@ -455,7 +541,7 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
       ctx.lineTo((i * canvas.width) / (trace.length - 1), canvas.height * (0.5 - value * 0.8)),
     )
     ctx.lineWidth = 2.5
-    ctx.strokeStyle = "#a781ff"
+    ctx.strokeStyle = themePaint(ctx, "Header", "LineColor", "#a781ff")
     ctx.stroke()
   }
   draw([0, 0])
@@ -472,16 +558,13 @@ export function createLibrary({ message, warn, release, fit, render, linePresets
       else resolve(obj.captured)
       return true
     }
-    if (obj.error) pending = null
-    if (obj.captured) {
-      if (pending) {
-        pending.saved = obj.captured
-        if (pending.bytes) parent.postMessage(pending.bytes, "*")
-        else message(pending.item.data)
-      }
-      return true
-    }
+    // A host-initiated capture is a document reply, never a UI snapshot.
+    if (obj.captured) return true
+    if (obj.error) finishChoice()
     return false
   }
-  return { update, receive, draw, capture }
+  function remember(record) {
+    if (pending) pending.saved = record
+  }
+  return { update, receive, remember, draw, capture }
 }

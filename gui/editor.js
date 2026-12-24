@@ -1,3 +1,4 @@
+import { createThemes, themePaint, themeColor, themeSize } from "./theme.js"
 import { wavePanel, samplePanel, closePicker, local } from "./tables.js"
 import { createAssignments } from "./assignments.js"
 import { rack, matrix } from "./rack.js"
@@ -309,8 +310,8 @@ function knobMeter(node, k, base) {
     node.style.setProperty(property,
       `conic-gradient(from 225deg, transparent 0 ${from}deg, ${color} ${from}deg ${to}deg, transparent ${to}deg)`)
   }
-  draw("--meter", live[k], "#1de9b6")
-  draw("--right-meter", split ? rightLive[k] : undefined, "#40c4ff")
+  draw("--meter", live[k], "var(--ModulationMeterLeft, #1de9b6)")
+  draw("--right-meter", split ? rightLive[k] : undefined, "var(--ModulationMeterRight, #40c4ff)")
 }
 function control(node, k, axis = "dial", draw = () => {}) {
   const p = params[k]
@@ -490,35 +491,27 @@ function graph(cls = "", w = 600, h = 220) {
   c.height = h
   return c
 }
-function trace(c, points, color = "#00f9dc", baseline = 1, alpha = 0.38, clear = true) {
+function trace(c, points, color = "#00f9dc", baseline = 1, alpha = 0.38, clear = true, section) {
   const ctx = c.getContext("2d"),
     w = c.width,
     h = c.height
   if (clear) ctx.clearRect(0, 0, w, h)
   ctx.beginPath()
-  if (c.classList.contains("analysis-spectrum")) {
-    // Round high-contrast turns without introducing overshoot between bins.
-    ctx.lineJoin = "round"
-    ctx.moveTo(points[0][0] * w, points[0][1] * h)
-    for (let i = 1; i < points.length - 1; i++) {
-      const [x, y] = points[i]
-      const [nextX, nextY] = points[i + 1]
-      ctx.quadraticCurveTo(x * w, y * h, (x + nextX) * w / 2, (y + nextY) * h / 2)
-    }
-    ctx.lineTo(points.at(-1)[0] * w, points.at(-1)[1] * h)
-  } else {
-    for (const [x, y] of points) ctx.lineTo(x * w, y * h)
-  }
-  ctx.strokeStyle = color
+  for (const [x, y] of points) ctx.lineTo(x * w, y * h)
+  ctx.strokeStyle = themePaint(ctx, section, "LineColor", color)
   ctx.lineWidth = c.classList.contains("shelf-response") ? 5 : Math.max(2.5, w / 255)
   if (color === "#00f9dc") ctx.lineWidth = 4
+  const width = themeSize(section, "LineWidth")
+  if (width) ctx.lineWidth = width * Math.max(1, w / 360)
   ctx.stroke()
   if (alpha) {
     ctx.lineTo(points.at(-1)[0] * w, baseline * h)
     ctx.lineTo(points[0][0] * w, baseline * h)
     ctx.globalAlpha = alpha
-    ctx.fillStyle = color
-    if (color === "#00f9dc") {
+    const fill = themePaint(ctx, section, "LineFillColor")
+    ctx.fillStyle = fill ?? color
+    if (fill) ctx.globalAlpha = 1
+    else if (color === "#00f9dc") {
       const gradient = ctx.createLinearGradient(0, 0, 0, h)
       gradient.addColorStop(0, "#006b69")
       gradient.addColorStop(1, "#005456")
@@ -846,7 +839,9 @@ function response(p) {
         }
         return [t, clamp(0.52 + (y - 0.52) * mix, 0.02, 1.1)]
       })
-      trace(c, points, overlay ? "#ffd28c" : "#ffac35", 1, overlay ? 0.18 : 0.48, !overlay)
+      const section = p === "filter_fx_" ? "EffectsFilter" : "Filter"
+      trace(c, points, overlay ? themeColor(section, "ModulationMeterRight", "#ffd28c") : "#ffac35",
+        1, overlay ? 0.18 : 0.48, !overlay, overlay ? undefined : section)
     }
     plot(half, false)
     if (half || stereo) plot(-half, true)
@@ -982,7 +977,10 @@ function unison(p, mini = false) {
         rows.forEach(([base, spread, scale], row) => {
           const split = splitValue(p + base) || splitValue(p + spread)
           for (let channel = 0; channel < (split ? 2 : 1); channel++) {
-            ctx.fillStyle = split ? (channel ? "#40c4ff" : "#1de9b6") : "#b18bff"
+            ctx.fillStyle = split
+              ? channel ? themeColor("Advanced", "ModulationMeterRight", "#40c4ff")
+                        : themeColor("Advanced", "ModulationMeterLeft", "#1de9b6")
+              : themeColor("Advanced", "AdvancedBarColor", "#b18bff")
             const read = k => channelValue(p + k, channel)
             for (let i = 0; i < pairs; i++) {
               const t = (2 * i) / (pairs - 1)
@@ -1004,7 +1002,7 @@ function unison(p, mini = false) {
         ctx = c.getContext("2d")
       c.dataset.voices = n
       ctx.clearRect(0, 0, c.width, c.height)
-      ctx.fillStyle = "#b18bff"
+      ctx.fillStyle = themeColor("Oscillator", "UnisonBars", "#b18bff")
       const power = value(p + "detune_power"),
         depth = norm(p + "unison_detune") ** 2
       for (let i = 0; i < n; i++) {
@@ -1111,6 +1109,7 @@ function voice() {
 function ui() {
   return {
     capture: library.capture,
+    showPopup,
     el,
     group,
     button,
@@ -1220,7 +1219,7 @@ function envelope() {
       if (i === 0 || i === 2) dots[i].hidden = dx === 0
       dots[i].style.zIndex = i === 1 || i === 3 ? "2" : "1"
     })
-    trace(c, points)
+    trace(c, points, undefined, 1, 0.38, true, "Envelope")
     const ctx = c.getContext("2d")
     ctx.font = "15px sans-serif"
     ctx.fillStyle = "#ffffff29"
@@ -1310,7 +1309,7 @@ function curve(asset, index, original) {
         if (j === 24) place(bends[i], x + t * (x2 - x), h)
       }
     })
-    trace(c, path)
+    trace(c, path, undefined, 1, 0.38, true, asset === "remap" ? "ModulationMatrix" : "Lfo")
     box.style.backgroundSize = 100 / grid[0] + "% " + 100 / grid[1] + "%"
   }
   function point(e) {
@@ -1626,7 +1625,7 @@ function mod() {
     trace(
       slope.firstChild,
       range(41).map((i) => [0.25 + i / 80, 0.86 - 0.72 * scale(i / 40, value("portamento_slope"))]),
-      "#999",
+      themeColor("Global", "SlopeSlider", "#999"),
       1,
       0,
     ),
@@ -1803,25 +1802,12 @@ function advanced() {
         hertz = !!i
       }),
     ),
-    field(
-      "Theme",
-      select("Theme", ["Default", "Midnight"], +document.body.classList.contains("midnight"), (i) =>
-        document.body.classList.toggle("midnight", !!i),
-      ),
-    ),
+    field("Theme", themePicker()),
   )
   const scope = graph("analysis-wave", 1024, 300),
     spectrum = graph("analysis-spectrum", 1024, 300)
-  trace(
-    scope,
-    [
-      [0, 0.5],
-      [1, 0.5],
-    ],
-    "#b48cff",
-    0,
-    0,
-  )
+  drawAnalysis(scope, [0.5, 0.5], 0.5, true)
+  spectrum.style.backgroundImage = spectrumGrid(maxFrequency)
   const analysis = box("Analysis", scope, spectrum)
   analysis.firstChild.append(search)
   return [...rows, group("adv-lower", voice, group("stack", quality, display), analysis)]
@@ -1937,6 +1923,13 @@ function render() {
   $("aside").append(source("pitch_wheel", "Pitch Whl"), source("mod_wheel", "Mod Whl"))
 }
 
+const themePicker = createThemes({
+  select, warn,
+  render() {
+    render()
+    library.draw([0, 0])
+  },
+})
 const library = createLibrary({ message, warn, release, fit, render, linePresets })
 for (const tab of document.querySelectorAll("nav button"))
   tab.onclick = () => {
@@ -2018,12 +2011,13 @@ window.addEventListener("message", (e) => {
     return
   }
   if (
-    (e.data.byteLength === rightPcm * 4 || e.data.byteLength === (rightPcm + 1) * 4 || e.data.byteLength === (rightPcm + 2049) * 4) &&
+    (e.data.byteLength === rightPcm * 4 || e.data.byteLength === (rightPcm + 1) * 4 || e.data.byteLength === analysisSize * 4) &&
     new DataView(e.data).getFloat32(0, true) === 12345
   ) {
     if (patch && !document.hidden) paintFrame(new Float32Array(e.data))
     return
   }
+  if (new Uint8Array(e.data)[0] === 0x1e) return library.remember(e.data)
   const obj = JSON.parse(new TextDecoder().decode(e.data))
   if (library.receive(obj)) return
   window.dispatchEvent(new CustomEvent("tableState", { detail: obj }))
@@ -2076,7 +2070,7 @@ function drawRandom(canvas) {
   const ctx = canvas.getContext("2d")
   const { width, height } = canvas
   ctx.clearRect(0, 0, width, height)
-  ctx.fillStyle = "#626669"
+  ctx.fillStyle = themeColor("RandomLfo", "GridColor", "#626669")
   ctx.fillRect(0, height / 2 - 1, width, 2)
   if (!length) return
   for (let side = value("random_" + random + "_stereo") ? 1 : 0; side >= 0; side--) {
@@ -2086,11 +2080,15 @@ function drawRandom(canvas) {
       ctx.lineTo((width * j) / (data.length - 1), 3 + (1 - data[j]) * (height - 6))
     ctx.lineWidth = 4
     ctx.lineJoin = "round"
-    ctx.strokeStyle = side ? "#40c4ff" : "#1de9b6"
+    ctx.strokeStyle = side
+      ? themeColor("RandomLfo", "ModulationMeterRight", "#40c4ff")
+      : themePaint(ctx, "RandomLfo", "LineColor", "#1de9b6")
     ctx.stroke()
     ctx.lineTo((width * (length - 1)) / (data.length - 1), height)
     ctx.lineTo(0, height)
-    ctx.fillStyle = side ? "#40c4ff36" : "#1de9b636"
+    ctx.fillStyle = side
+      ? themeColor("RandomLfo", "ModulationMeterRight", "#40c4ff36")
+      : themePaint(ctx, "RandomLfo", "LineFillColor", "#1de9b636")
     ctx.fill()
   }
 }
@@ -2205,56 +2203,96 @@ function paintFrame(frame) {
   })
   library.draw(pcm.subarray(-256), frame[4])
   const scope = $(".analysis-wave")
-  if (scope && frame.length === rightPcm + 2049)
-    queueAnalysis(scope, pcm, frame.subarray(rightPcm, -1), frame[1], active, frame.at(-1))
+  if (scope && frame.length === analysisSize)
+    queueAnalysis(scope, pcm, frame.subarray(rightPcm, -2), frame[1], active, frame.at(-2), frame.at(-1))
 }
 
-// Render at most once per display refresh even when the host batches audio blocks.
-function queueAnalysis(scope, left, right, rate, active, hop) {
-  // Append before coalescing redraws. Each packet overlaps its predecessor.
+const analysisSize = rightPcm + 2048 + 2 // right PCM, age of the stereo trigger, new samples
+const minFrequency = 9.2, maxFrequency = 21000
+function spectrumGrid(max) {
+  const stops = []
+  let hz = 0
+  for (let step = 1; hz < max; step *= 10) {
+    for (let i = 0; i < 10; i++) {
+      hz += step
+      if (hz < minFrequency || hz >= max) continue
+      const x = 100 * Math.log(hz / minFrequency) / Math.log(max / minFrequency) + "%"
+      const end = "calc(" + x + " + 1px)"
+      stops.push("transparent " + x, (i === 9 ? "#ffffff21 " : "#ffffff11 ") + x + " " + end, "transparent " + end)
+    }
+  }
+  return "linear-gradient(90deg, " + stops.join(",") + ")"
+}
+
+// Both channels use the same stroke. Translucent fills show where they overlap.
+function drawAnalysis(canvas, y, baseline, clear) {
+  const ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height
+  if (clear) ctx.clearRect(0, 0, w, h)
+  const dx = w / (y.length - 1)
+  ctx.beginPath()
+  for (let i = 0; i < y.length; i++) ctx.lineTo(i * dx, y[i] * h)
+  ctx.lineJoin = "round"
+  ctx.lineWidth = baseline === 1 ? 6 : 4
+  ctx.strokeStyle = themePaint(ctx, "Advanced", "LineColor", "#aa88ff")
+  ctx.stroke()
+  ctx.lineTo(w, baseline * h)
+  ctx.lineTo(0, baseline * h)
+  ctx.fillStyle = themePaint(ctx, "Advanced", "LineFillColor", "#aa88ff58")
+  ctx.fill()
+}
+
+// Append every packet before coalescing redraws. Each window overlaps its predecessor.
+function queueAnalysis(scope, left, right, rate, active, age, hop) {
+  const fft = scope.nextElementSibling
   if (!scope.audio || scope.sampleRate !== rate) {
-    scope.audio = [new Float32Array(16384), new Float32Array(16384)]
+    scope.audio = [new Float32Array(fftSize), new Float32Array(fftSize)]
     scope.sampleRate = rate
     scope.levels = [new Float32Array(300), new Float32Array(300)]
+    scope.wave = new Float32Array(512)
+    scope.valid = 0
+    scope.tail = 0
+    fft.style.backgroundImage = spectrumGrid(Math.min(maxFrequency, rate / 2))
     hop = left.length
   }
   for (const [ch, block] of [left, right].entries()) {
     const history = scope.audio[ch]
-    if (!active) history.fill(0)
-    else if (hop > 0) {
+    if (hop > 0) {
       history.copyWithin(0, hop)
       history.set(block.subarray(-hop), history.length - hop)
     }
   }
-  scope.pending = { left, right, rate, active }
+  scope.valid = Math.min(fftSize, scope.valid + hop)
+  scope.tail = active ? fftSize : Math.max(0, scope.tail - hop)
+  scope.pending = { active, age }
   if (scope.queued) return
   scope.queued = true
   const draw = (now) => {
     if (!scope.isConnected) return
     scope.queued = false
-    const { left, right, rate, active } = scope.pending
-    const fft = $(".analysis-spectrum")
+    const { active, age } = scope.pending
+    const rate = scope.sampleRate
+    const stride = Math.max(1, Math.floor(rate / 22000))
     const dt = clamp(now - (scope.last ?? now - 17), 1, 100)
     scope.last = now
-    // Use a shared rising edge so stereo phase differences survive alignment.
-    let start = left.length - 512
-    const trigger = left.some((v) => Math.abs(v) > 0.001) ? left : right
-    for (let i = start; i > 0; i--)
-      if (trigger[i - 1] <= 0 && trigger[i] > 0) {
-        start = i
-        break
-      }
-    const colors = ["#b68cff", "#9483ed"]
+    // Once the host stops sending idle frames, advance the FFT window through silence.
+    if (!active && scope.tail) {
+      const shift = Math.min(scope.tail, Math.round(dt * rate / 1000))
+      for (const history of scope.audio) history.copyWithin(0, shift).fill(0, fftSize - shift)
+      scope.tail -= shift
+    }
+    const start = fftSize - Math.min(age, scope.valid)
     let remaining = false
-
-    ;[left, right].forEach((pcm, ch) => {
-      const points = Array.from(pcm.subarray(start, start + 512), (v, i) => [i / 511, 0.5 - 0.75 * v])
-      trace(scope, points, colors[ch], 0.5, 0.28, !ch)
-      const bins = spectrum(scope.audio[ch], rate, scope.levels[ch], dt, active)
-      if (bins.some((point) => point[1] < 1)) remaining = true
-      trace(fft, bins, colors[ch], 1, 0.32, !ch)
+    scope.audio.forEach((history, ch) => {
+      for (let i = 0; i < scope.wave.length; i++) {
+        const sample = active ? history[start + i * stride] ?? 0 : 0
+        scope.wave[i] = 0.5 - 0.5 * sample
+      }
+      drawAnalysis(scope, scope.wave, 0.5, !ch)
+      const bins = spectrum(history, rate, scope.levels[ch], dt, active || scope.tail)
+      if (bins.some((y) => y < 1.02)) remaining = true
+      drawAnalysis(fft, bins, 1, !ch)
     })
-    if (!active && remaining) {
+    if (!active && (scope.tail || remaining)) {
       scope.queued = true
       requestAnimationFrame(draw)
     }
@@ -2307,9 +2345,9 @@ function spectrum(pcm, rate, levels, dt, active) {
   } else re.fill(0)
   // Interpolate between bass bins, then retain narrow peaks at higher
   // frequencies where several bins map to a single display interval.
-  const points = [],
-    min = 9.2,
-    octaves = Math.log2(Math.min(21000, rate / 2) / min)
+  const points = new Float32Array(levels.length),
+    min = minFrequency,
+    octaves = Math.log2(Math.min(maxFrequency, rate / 2) / min)
   let last = (min * n) / rate
   const magnitude = (k) => Math.hypot(re[k], im[k])
   for (let i = 0; i < levels.length; i++) {
@@ -2326,7 +2364,8 @@ function spectrum(pcm, rate, levels, dt, active) {
     const decay = clamp(0.008 * db, 0.06, 1)
     levels[i] = amplitude + (previous - amplitude) * (1 - decay) ** ((dt * 60) / 1000)
     const displayDb = 20 * Math.log10(levels[i]) + 3 * octaves * x
-    points.push([x, clamp(-displayDb / 50)])
+    // Let the canvas clip out-of-range segments. Clamping draws a false floor at silence.
+    points[i] = -displayDb / 50
   }
   return points
 }

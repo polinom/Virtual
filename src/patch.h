@@ -11,7 +11,7 @@
 #include <unordered_map>
 
 namespace virtual_synth {
-constexpr size_t maxPatchBytes = 4 * 1024 * 1024;
+constexpr size_t maxPatchBytes = 16 * 1024 * 1024;
 struct Parameter {
   const vital::ValueDetails& info;
   vital::Value* control;
@@ -43,6 +43,7 @@ struct Patch {
   Parameter* find(uint32_t id);
   void set(Parameter& p, double value, bool modulation = false);
   void editCurve(int index, bool remap, const json& curve);
+  void syncDocument();
   std::string save();
   void connect(int index, const json& assignment);
 };

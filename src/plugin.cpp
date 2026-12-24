@@ -3,6 +3,7 @@
 #include <clap/ext/draft/webview.h>
 #include "patch.h"
 #include <cstdio>
+#include <string_view>
 
 namespace virtual_synth {
 namespace {
@@ -11,7 +12,7 @@ const char* const features[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEAT
                                CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 const clap_plugin_descriptor_t descriptor{
   CLAP_VERSION, "com.polinom.virtual", "Virtual", "polinom", "https://github.com/polinom/Virtual",
-  "", "", "0.3.14", "Spectral wavetable instrument", features
+  "", "", "0.3.22", "Spectral wavetable instrument", features
 };
 
 struct Instrument {
@@ -22,6 +23,25 @@ struct Instrument {
   double seconds = 0;
   uint32_t width = 1090, height = 696;
   int preview = -1;
+  // openDAW 0.1 reuses a single output stream and keeps the last nonempty
+  // snapshot. Its bridge and window each request a save for every UI message,
+  // including audition notes. Avoid serializing and comparing megabytes of
+  // unchanged PCM on the audio thread for those two callbacks.
+  uintptr_t savedStream = 0;
+  int previewSaves = 0;
+  // Browser recall uses a record separator followed by preset JSON. Keep
+  // the validated serialization for undo and host saves until the next edit.
+  static constexpr char recallTag = 0x1e;
+  std::string serialized;
+  const std::string& recallRecord() {
+    if (serialized.empty()) serialized = recallTag + patch->save();
+    return serialized;
+  }
+  void stateChanged() {
+    serialized.clear();
+    savedStream = 0;
+    previewSaves = 0;
+  }
   // Capture output only while the browser requests it. The short timeout
   // stops the copy even if the host removes the iframe without notification.
   std::array<float,128> trace{};
@@ -37,7 +57,7 @@ struct Instrument {
   static constexpr int rightLfoPhase = rightRandom + vital::kNumRandomLfos;
   static constexpr int rightWaves = rightLfoPhase + vital::kNumLfos;
   static constexpr int rightPcm = rightWaves + 3 * 128;
-  std::array<float, rightPcm + 2049> frameData{};
+  std::array<float, rightPcm + 2050> frameData{};
   int remapSlot = -1;
   std::array<const vital::StatusOutput*, 64> routeSources{};
   bool analysis = false;
@@ -51,6 +71,29 @@ struct Instrument {
   bool visuals = false, effectMeters = false, wasActive = false;
   int cursor = 0, elapsed = 0, freshSamples = 0;
   float peak = 0;
+
+  // Send one shared stereo trigger position with the PCM, independent of GUI frame timing.
+  // Match the note-locked output window in Vital's SynthBase::updateMemoryOutput.
+  double sweepPhase = 0, sweepPeriod = 0;
+  float sweepNote = -1;
+  int sweepKeys = 0;
+
+  void advanceSweep(uint32_t frames) {
+    const auto note = std::clamp(patch->engine.getLastActiveNote(), 16.f, 128.f);
+    const int keys = patch->engine.getNumPressedNotes();
+    if (note != sweepNote || keys > sweepKeys) {
+      const int window = vital::kOscilloscopeMemoryResolution *
+                         std::max(1, rate / vital::kOscilloscopeMemorySampleRate);
+      sweepPeriod = rate / vital::utils::midiNoteToFrequency(note);
+      while (sweepPeriod < window) sweepPeriod *= 2;
+      sweepPeriod = std::min(sweepPeriod, 2.0 * window);
+      sweepPhase = 0;
+      sweepNote = note;
+    }
+    sweepKeys = keys;
+    sweepPhase += frames;
+    if (sweepPhase >= sweepPeriod) sweepPhase = std::fmod(sweepPhase, sweepPeriod);
+  }
 
   void bindMeters() {
     auto& engine = patch->engine;
@@ -94,6 +137,7 @@ struct Instrument {
     history.fill(0);
     rightHistory.fill(0);
     cursor = elapsed = freshSamples = 0;
+    sweepNote = -1;
     peak = 0;
   }
 
@@ -104,6 +148,7 @@ struct Instrument {
       peak = std::max({peak, std::abs(out[0][i]), std::abs(out[1][i])});
     }
     cursor &= 2047;
+    if (analysis) advanceSweep(n);
     elapsed += n;
     // Tell the editor how much of each overlapping stereo window is new.
     freshSamples = std::min(2048, freshSamples + int(n));
@@ -171,6 +216,7 @@ struct Instrument {
       frameData[rightPcm] = voices && source ? source->value()[0] : 0.f;
     }
     if (analysis) {
+      frameData[rightPcm + 2048] = std::ceil(sweepPeriod + sweepPhase);
       frameData.back() = freshSamples;
       freshSamples = 0;
       for (int i = 0; i < 2048; ++i)
@@ -209,13 +255,16 @@ struct Instrument {
     vital::utils::RandomGenerator::next_seed_ = 0;
     auto next = std::make_unique<Patch>(std::move(data));
     if (rate) next->prepare(rate);
-    if (next->save().size() > maxPatchBytes) throw std::invalid_argument("preset too large");
+    auto record = recallTag + next->save();
+    if (record.size() - 1 > maxPatchBytes) throw std::invalid_argument("preset too large");
     // Studio retains its existing automation boxes across a parameter rescan.
     // Send genuine editor edits for the differences so they survive reopen.
     if (fromEditor) {
       for (const auto& p : next->parameters)
         if (patch->find(p.id)->base != p.base) report(p);
     } else edits.clear();
+    stateChanged();
+    serialized = std::move(record);
     patch.swap(next);
     pressed.fill(0);
     if (visuals) bindMeters();
@@ -228,7 +277,11 @@ struct Instrument {
     auto& engine = patch->engine;
     if (h->type == CLAP_EVENT_PARAM_VALUE && h->size >= sizeof(clap_event_param_value_t)) {
       const auto& e = *reinterpret_cast<const clap_event_param_value_t*>(h);
-      if (auto* p = patch->find(e.param_id)) patch->set(*p, e.value);
+      if (auto* p = patch->find(e.param_id)) {
+        const float before = p->base;
+        patch->set(*p, e.value);
+        if (p->base != before) stateChanged();
+      }
     } else if (h->type == CLAP_EVENT_PARAM_MOD && h->size >= sizeof(clap_event_param_mod_t)) {
       const auto& e = *reinterpret_cast<const clap_event_param_mod_t*>(h);
       if (auto* p = patch->find(e.param_id)) patch->set(*p, e.amount, true);
@@ -413,7 +466,7 @@ struct Instrument {
       patch->editCurve(msg.at("index"), msg.at("asset") == "remap", msg.at("data"));
       if (msg.value("dragging", false)) return;
     } else if (msg.count("asset")) {
-      patch->save();
+      patch->syncDocument();
       auto doc = patch->document;
       auto& s = doc.at("settings");
       const std::string type = msg.at("asset");
@@ -425,7 +478,7 @@ struct Instrument {
       replaceAndRetrigger(std::move(doc));
     } else if (msg.count("route")) {
       int i = msg.at("route");
-      patch->save();
+      patch->syncDocument();
       auto doc = patch->document;
       auto& edited = doc.at("settings");
       auto& slot = edited.at("modulations").at(i);
@@ -469,7 +522,6 @@ struct Instrument {
       wave["author"] = "";
       wave["name"] = names[shape];
       creator->jsonToState(wave);
-      creator->render();
     } else {
       int i = msg.at("line");
       if (i < 0 || i >= vital::kNumLfos) throw std::invalid_argument("unknown LFO");
@@ -496,7 +548,19 @@ struct Instrument {
 
   bool receive(const void* buffer, uint32_t size) {
     try {
-      auto msg = parse(static_cast<const char*>(buffer), size);
+      const char* bytes = static_cast<const char*>(buffer);
+      const bool recall = size && bytes[0] == recallTag;
+      auto msg = recall ? parse(bytes + 1, size - 1) : parse(bytes, size);
+      if (recall) {
+        if (!msg.count("settings") && !msg.count("init"))
+          throw std::invalid_argument("expected a preset");
+        // Send undo bytes and apply in one host call. The editor commits
+        // history only on the subsequent successful snapshot.
+        const auto& before = recallRecord();
+        auto* view = extension<clap_host_webview_t>(CLAP_EXT_WEBVIEW);
+        if (!view || !view->send(host, before.data(), before.size()))
+          throw std::runtime_error("could not capture undo state");
+      }
       // Vital presets may embed a "tuning" object. Dispatch the whole patch
       // before checking for standalone editor commands such as Scala tuning.
       if (msg.count("settings")) {
@@ -514,7 +578,7 @@ struct Instrument {
         result[2] = request;
         if (request == -2) {
           // A0 at 56320 Hz gives one 2048-sample period per frame.
-          patch->save();
+          patch->syncDocument();
           auto copy = std::make_unique<Patch>(patch->document);
           copy->prepare(56320);
           auto& synth = copy->engine;
@@ -546,16 +610,18 @@ struct Instrument {
         remapSlot = i >= 0 && i < int(routeSources.size()) ? i : -1;
       } else if (msg.count("analysis")) {
         analysis = msg.at("analysis").get<bool>();
+        sweepNote = -1;
       } else if (msg.count("effectMeters")) {
         effectMeters = msg.at("effectMeters").get<bool>();
       } else if (msg.count("tuning")) {
-        patch->save();
+        patch->syncDocument();
         auto doc = patch->document;
         if (msg.at("tuning").is_null()) doc.erase("virtual_tuning");
         else doc["virtual_tuning"] = msg.at("tuning");
         replace(std::move(doc));
         snapshot();
       } else if (msg.count("asset") || msg.count("wave") || msg.count("line") || msg.count("route")) {
+        stateChanged();
         editStructure(msg);
       } else if (msg.count("init")) {
         replace(nullptr);
@@ -564,6 +630,7 @@ struct Instrument {
         int i = msg.at("macroLabel");
         const std::string label = msg.at("label");
         if (i < 1 || i > vital::kNumMacros || label.size() > 128) return false;
+        stateChanged();
         patch->document["macro" + std::to_string(i)] = label;
         snapshot();
       } else if (msg.count("scope")) {
@@ -571,7 +638,7 @@ struct Instrument {
         scopeFrames = rate / 4;
         send({{"trace", trace}});
       } else if (msg.count("capture")) {
-        patch->save();
+        patch->syncDocument();
         send({{"captured", patch->document}});
       } else if (msg.count("export")) {
         auto text = patch->save();
@@ -581,9 +648,11 @@ struct Instrument {
         int key = msg.at("note");
         if (key < -1 || key > 127) return false;
         audition(key);
+        if (savedStream) previewSaves = 2;
       } else if (msg.count("id")) {
         auto* p = patch->find(msg.at("id"));
         if (!p) return false;
+        stateChanged();
         patch->set(*p, msg.at("value"));
         patch->inactiveMorphs.erase(p->info.name);
         report(*p);
@@ -661,12 +730,23 @@ const clap_plugin_params_t params{
 const clap_plugin_state_t state{
   [](Plugin p, const clap_ostream_t* stream) {
     try {
-      auto data = instrument(p).patch->save();
+      auto& s = instrument(p);
+      const uintptr_t id = reinterpret_cast<uintptr_t>(stream);
+      if (s.previewSaves && s.savedStream == id) {
+        --s.previewSaves;
+        return true; // openDAW ignores zero-length writes and retains knownState.
+      }
+      s.savedStream = 0;
+      s.previewSaves = 0;
+      const auto& record = s.recallRecord();
+      const std::string_view data(record.data() + 1, record.size() - 1);
       for (size_t i = 0; i < data.size();) {
         int64_t written = stream->write(stream, data.data()+i, data.size()-i);
         if (written <= 0 || written > data.size()-i) return false;
         i += written;
       }
+      if (s.host->name && s.host->version && !std::strcmp(s.host->name, "openDAW") &&
+          !std::strcmp(s.host->version, "0.1")) s.savedStream = id;
       return true;
     } catch (...) { return false; }
   },

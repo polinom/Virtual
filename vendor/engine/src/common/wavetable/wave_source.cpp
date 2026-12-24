@@ -87,17 +87,25 @@ void WaveSourceKeyframe::cubicTimeInterpolate(const vital::WaveFrame* prev, cons
 
 void WaveSourceKeyframe::linearFrequencyInterpolate(const vital::WaveFrame* from,
                                                     const vital::WaveFrame* to, float t) {
+  // Virtual, 22 Dec 2026. Consecutive frames share spectral endpoints.
+  // Compare the actual bits so edits and signed zeros invalidate the cache.
+  const bool first = !spectrum_;
+  if (first) spectrum_ = std::make_unique<SpectrumPair[]>(vital::WaveFrame::kNumRealComplex);
   for (int i = 0; i < vital::WaveFrame::kNumRealComplex; ++i) {
-    float amplitude_from = sqrtf(std::abs(from->frequency_domain[i]));
-    float amplitude_to = sqrtf(std::abs(to->frequency_domain[i]));
-    float amplitude = linearTween(amplitude_from, amplitude_to, t);
+    auto& bin = spectrum_[i];
+    const auto& a = from->frequency_domain[i];
+    const auto& b = to->frequency_domain[i];
+    if (first || std::memcmp(&a, &bin.from, sizeof(a)) || std::memcmp(&b, &bin.to, sizeof(b))) {
+      bin.from = a;
+      bin.to = b;
+      bin.start = sqrtf(std::abs(a));
+      bin.end = sqrtf(std::abs(b));
+      bin.phase = std::arg(bin.start == 0 ? b : a);
+      bin.delta = bin.start == 0 ? 0.f : std::arg(std::conj(a) * b);
+    }
+    float amplitude = linearTween(bin.start, bin.end, t);
     amplitude *= amplitude;
-
-    float phase_from = std::arg(from->frequency_domain[i]);
-    float phase_delta = std::arg(std::conj(from->frequency_domain[i]) * to->frequency_domain[i]);
-    float phase = phase_from + t * phase_delta;
-    if (amplitude_from == 0)
-      phase = std::arg(to->frequency_domain[i]);
+    float phase = bin.start == 0 ? bin.phase : bin.phase + t * bin.delta;
     wave_frame_->frequency_domain[i] = std::polar(amplitude, phase);
   }
 

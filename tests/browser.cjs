@@ -56,6 +56,11 @@ server.listen(0, "127.0.0.1", async () => {
         ? r.continue()
         : r.abort(),
     )
+    const liveCatalog = ["catalog", "studio-catalog"].includes(process.argv[2])
+    await page.route("https://d2nc3t8oyw41ej.cloudfront.net/catalog/public/**", r =>
+      liveCatalog ? r.continue() : r.fulfill({
+        headers: { "Access-Control-Allow-Origin": "*" }, json: {version:1,banks:[]},
+      }))
     await page.route("https://assets.opendaw.studio/{samples,soundfonts,wclaps}/index.json*", (r) =>
       r.fulfill({
         status: 200,
@@ -76,7 +81,7 @@ server.listen(0, "127.0.0.1", async () => {
         console.log(m.text().slice(0, 240))
     })
     page.setDefaultTimeout(6000)
-    if (["studio", "bundle"].includes(process.argv[2])) {
+    if (["studio", "bundle", "studio-catalog"].includes(process.argv[2])) {
       await page.setViewportSize({ width: 1480, height: 930 })
       await page.addInitScript(() => {
         delete window.showOpenFilePicker
@@ -114,6 +119,8 @@ server.listen(0, "127.0.0.1", async () => {
     await inner.locator("#keys button").first().waitFor()
     await inner.locator(".knob").first().waitFor()
     await page.screenshot({ path: "build/editor.png" })
+    if (process.argv[2] === "themes") return await require("./themes.cjs")(page, inner, process.argv.slice(3))
+    if (process.argv[2] === "catalog") return await require("./catalog.cjs")(page, inner)
     if (process.argv[2] === "feedback") {
       const wave = inner.locator("canvas.wavetable").first()
       for (const selector of [".oscillator.is-off", ".filter-unit.is-off"]) {
@@ -377,7 +384,43 @@ server.listen(0, "127.0.0.1", async () => {
       assert(result.every((n) => n > 16000))
       console.log("Stereo history", result, await inner.locator("#name").textContent())
       await page.screenshot({ path: "build/spectrum.png" })
-      await inner.locator(".analysis-spectrum").screenshot({ path: "build/fft.png" })
+      const fft = inner.locator(".analysis-spectrum")
+      await fft.screenshot({ path: "build/fft.png" })
+      await scope.locator("..").screenshot({ path: "build/analysis-playing.png" })
+      if (!process.env.TEST_PRESET) {
+        // Init at MIDI 36, 48 kHz. The scope decimates 2:1 and spans one full
+        // fundamental plus part of the next. Its gain must stay at unity.
+        const check = await scope.evaluate((c) => {
+          const start = c.audio[1].length - c.pending.age
+          const levels = c.levels[0]
+          return {
+            age: c.pending.age,
+            peakHz: 9.2 * (21000 / 9.2) ** (levels.indexOf(Math.max(...levels)) / (levels.length - 1)),
+            matches: c.wave.every((y, i) => Math.abs(1 - 2 * y - c.audio[1][start + 2 * i]) < 1e-6),
+          }
+        })
+        assert.ok(check.age >= 1467 && check.age <= 2937 && check.matches, JSON.stringify(check))
+        assert.ok(Math.abs(check.peakHz - 65.41) < 4, JSON.stringify(check))
+        const hasTrace = () => fft.evaluate((c) =>
+          c.getContext("2d").getImageData(0, 0, c.width, c.height).data.some((v) => v !== 0))
+        assert.ok(await hasTrace())
+        await page.evaluate(() => {
+          host.note(36)
+          host.render(96000)
+        })
+        await scope.evaluate(async (c) => {
+          const deadline = performance.now() + 4000
+          while (c.queued || c.pending.active) {
+            if (performance.now() > deadline) throw Error("Analysis did not settle")
+            await new Promise(requestAnimationFrame)
+          }
+        })
+        assert.ok(await scope.evaluate((c) => c.wave.every((y) => y === 0.5)))
+        assert.equal(await hasTrace(), false, "No false line at the spectrum floor")
+        assert.ok(await fft.evaluate((c) => getComputedStyle(c).backgroundImage.startsWith("linear-gradient")))
+        await scope.locator("..").screenshot({ path: "build/analysis-idle.png" })
+        console.log("PASS: note-locked sweep, gain, spectrum peak and silence", check)
+      }
       return
     }
     if (process.argv[2] === "osc-dimming") {
@@ -536,7 +579,7 @@ server.listen(0, "127.0.0.1", async () => {
         [0, ["Sine", "Saw", "Triangle"]],
         [1, ["Square", "Sine", "Pulse Width"]],
         [2, ["Saw", "Triangle", "Square"]],
-        [3, ["Rose Dust", "White Noise", "Rose Dust"]],
+        [3, ["Rose Dust", "Pink Noise", "Brown Noise", "Blowing Air", "Wind Gusts", "Heavy Rain", "Car Engine Rev", "Choir Ooh"]],
       ]) {
         const title = inner.locator(".table-name").nth(slot)
         await title.click()
@@ -754,8 +797,18 @@ server.listen(0, "127.0.0.1", async () => {
     await page.screenshot({ path: "build/reference.png" })
     await page.setViewportSize({ width: 1090, height: 696 })
     assert.equal(await inner.locator(".patch").count(), 12)
-    await inner.locator(".patch").filter({ hasText: "Vowel Bloom" }).click()
+    const clicked = inner.locator(".patch").filter({ hasText: "Vowel Bloom" })
+    await clicked.click()
     await inner.locator("#name").getByText("Vowel Bloom").waitFor()
+    await page.keyboard.press("ArrowDown")
+    await inner.locator("#name").getByText("Polar Veil").waitFor()
+    assert.equal(await clicked.evaluate(b => b.matches(":focus")), false)
+    assert(await inner.locator('.patch[aria-current="true"]').evaluate(b =>
+      b.matches(":focus-visible") && getComputedStyle(b).outlineStyle === "none"))
+    await page.keyboard.press("ArrowUp")
+    await inner.locator("#name").getByText("Vowel Bloom").waitFor()
+    assert(await clicked.evaluate(b => b.matches(":focus")))
+    assert.equal(await inner.locator(".loading-preset").count(), 0)
     await inner.getByLabel("Next preset").click()
     await inner.locator("#name").getByText("Polar Veil").waitFor()
     await inner.getByLabel("Previous preset").click()
@@ -827,7 +880,7 @@ server.listen(0, "127.0.0.1", async () => {
       const header = JSON.stringify({
         author: "Tester",
         preset_style: "Pad",
-        preset_name: "Synthetic",
+        preset_name: "",
         settings: {},
         synth_version: "1.0.7",
       })
@@ -836,9 +889,22 @@ server.listen(0, "127.0.0.1", async () => {
       input.dispatchEvent(new Event("change"))
     })
     await folder("local/Imported").waitFor({ timeout: 30000 })
-    assert.equal(await rows.count(), 2306)
-    await rows.last().scrollIntoViewIfNeeded()
+    assert((await rows.count()) <= 120)
+    const choices = inner.locator("#choices")
+    await choices.evaluate(list => { list.scrollTop = list.scrollHeight })
+    await choices.getByText("Test 2306", { exact: true }).waitFor()
     assert.equal(await rows.last().locator("b").textContent(), "Test 2306")
+    // Multiple clicks while the file and engine are pending must land on
+    // the most recent choice, even at the bottom of a windowed list.
+    await choices.evaluate(list => {
+      const buttons = list.querySelectorAll(".patch")
+      for (const offset of [3, 2, 1]) buttons[buttons.length - offset].click()
+    })
+    await inner.locator("#name").getByText("Test 2306", { exact: true }).waitFor()
+    await inner.locator("#undo").click()
+    await inner.locator("#name").getByText("Test 2304", { exact: true }).waitFor()
+    await inner.locator("#redo").click()
+    await inner.locator("#name").getByText("Test 2306", { exact: true }).waitFor()
     await search.fill("2306 tester")
     assert.equal(await rows.count(), 1)
     await page.reload()
@@ -868,7 +934,31 @@ server.listen(0, "127.0.0.1", async () => {
     await page.screenshot({ path: "build/fx.png" })
     await inner.getByText("Matrix", { exact: true }).click()
     await inner.getByLabel("Source 1", { exact: true }).selectOption({ label: "Lfo 1" })
-    await inner.getByLabel("Destination 1", { exact: true }).selectOption({ label: "Osc 1 Pan" })
+    const destination = inner.getByLabel("Destination 1", { exact: true })
+    const picker = inner.locator(".destination-picker")
+    const category = name => picker.locator(".destination-groups").getByText(name, {exact:true})
+    await destination.click()
+    const displayed = await picker.evaluate(menu => {
+      const result = []
+      for (const b of menu.querySelectorAll(".destination-groups button:not(:first-child)")) {
+        b.click()
+        result.push(...Array.from(menu.querySelectorAll("[data-target]"), x => x.dataset.target))
+      }
+      return result.sort()
+    })
+    assert.deepEqual(displayed, await page.evaluate(() => host.messages.findLast(m => m.targets).targets.slice().sort()))
+    await category("LFOs").hover()
+    await picker.getByText("LFO 1 Tempo", {exact:true}).click()
+    await destination.getByText("LFO 1 Tempo", {exact:true}).waitFor()
+    await destination.click()
+    assert.equal(await category("LFOs").getAttribute("aria-pressed"), "true")
+    assert.equal(await picker.locator('[data-target="lfo_1_tempo"]').getAttribute("aria-pressed"), "true")
+    await page.screenshot({path:"build/destination.png"})
+    await page.keyboard.press("Escape")
+    await picker.waitFor({state:"hidden"})
+    await destination.click()
+    await category("Oscillator 1").click()
+    await picker.getByText("Osc 1 Pan", {exact:true}).click()
     await inner.locator(".matrix-row:not(.unused)").waitFor()
     await inner.getByText("Advanced", { exact: true }).click()
     await inner.locator(".find-param").click()

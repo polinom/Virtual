@@ -1159,7 +1159,8 @@ article.matrix {
   position: relative;
   align-items: center;
 }
-.matrix-row select {
+.matrix-row select,
+.matrix-row .destination {
   height: 22px;
   border-radius: 7px;
 }
@@ -1348,7 +1349,7 @@ article.matrix {
   max-width: 76%;
   padding: 5px 12px;
 }
-.matrix-row select.inactive-route {
+.matrix-row .inactive-route {
   color: #ffcb7d;
 }
 
@@ -1498,9 +1499,6 @@ article.advanced:not(.searching) {
   flex: 1 1 0;
   width: 100%;
   height: 0;
-}
-.adv-section > .analysis-spectrum {
-  background-image: repeating-linear-gradient(90deg, #ffffff0d 0 1px, transparent 1px 13px);
 }
 .find-param {
   position: absolute;
@@ -1662,3 +1660,55 @@ main button.split-menu:hover:not(:where(.is-off *)) {
   --pos: var(--right);
 }
 .track.metering .left-position, .track.stereo-meter .right-position { display: block }
+
+.matrix-row .destination {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.matrix-row .stereo-switch {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+.stereo-switch svg { width: 17px; height: 17px }
+.destination-picker {
+  display: grid;
+  grid-template-columns: 164px 1fr;
+  width: 344px;
+  height: 577px;
+  padding: 0;
+  overflow: hidden;
+}
+.destination-picker > div {
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #454a4e transparent;
+  padding: 4px;
+}
+.destination-options { border-left: 1px solid #ffffff22 }
+.destination-picker button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 0 5px;
+  font-size: 13px;
+  font-weight: 300;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.destination-picker .divider {
+  position: relative;
+  margin-top: 23px;
+  overflow: visible;
+}
+.destination-picker .divider::before {
+  content: "";
+  position: absolute;
+  inset: -12px 5px auto;
+  border-top: 1px solid #ffffff60;
+}
+.destination-picker button:focus-visible { outline-offset: -2px }

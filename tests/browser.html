@@ -19,6 +19,8 @@
       "module.wasm",
       "index.html",
       "editor.js",
+      "theme.js",
+      "theme.css",
       "style.css",
       "bank.js",
       "library.css",
@@ -32,6 +34,7 @@
       "wavetable.js",
       "wavetable.css",
       "library.js",
+      "catalog.js",
     ].map(async (path) => ({
       path,
       bytes: new Uint8Array(await (await fetch("../build/Virtual.wclap/" + path)).arrayBuffer()),

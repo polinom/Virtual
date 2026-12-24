@@ -1,3 +1,5 @@
+import { effectSection, themeColor, themePaint } from "./theme.js"
+
 // Same inversion counts as vital::utils::{encodeOrderToFloat,decodeFloatToOrder}.
 const effects = [
   [
@@ -31,7 +33,8 @@ const effects = [
   ],
 ]
 export function effectColor(destination) {
-  return effects.find(([key]) => destination.startsWith(key + "_"))?.[2]
+  const effect = effects.find(([key]) => destination.startsWith(key + "_"))
+  if (effect) return themeColor(effectSection(effect[0]), "RotaryColor", effect[2])
 }
 
 function order(code) {
@@ -135,13 +138,14 @@ function stereoResponse(ui, key, color) {
         const h = phaser ? phaserHeight(ratio, fb, mix, blend) : flangerHeight(ratio, resonance, mix, i)
         ctx.lineTo(i, h * c.height)
       }
-      ctx.strokeStyle = phaser ? "#3dc6fb" : "#ffda4c"
+      ctx.strokeStyle = themePaint(ctx, effectSection(key), "LineColor", phaser ? "#3dc6fb" : "#ffda4c")
       ctx.globalAlpha = channel ? 0.76 : 1
       ctx.stroke()
       ctx.lineTo(c.width, c.height)
       ctx.lineTo(0, c.height)
-      ctx.fillStyle = fill
-      ctx.globalAlpha = channel ? 0.34 : 0.43
+      const brush = themePaint(ctx, effectSection(key), "LineFillColor")
+      ctx.fillStyle = brush ?? fill
+      if (!brush) ctx.globalAlpha = channel ? 0.34 : 0.43
       ctx.fill()
     }
     ctx.globalAlpha = 1
@@ -190,7 +194,9 @@ export function rack(ui) {
     render()
   }
   function build(id) {
-    const [key, name, color] = effects[id],
+    const [key, name, fallback] = effects[id],
+      section = effectSection(key),
+      color = themeColor(section, "LineColor", fallback),
       p = key + "_"
     const dial = (k, label) => knob(p + k, label)
     const mix = () => dial(["compressor", "distortion", "filter_fx"].includes(key) ? "mix" : "dry_wet", "Mix")
@@ -198,13 +204,14 @@ export function rack(ui) {
     const menu = (label, k, names) => field(label, choice(p + k, names))
     const stack = (...items) => group("stack", ...items)
     const card = group("unit effect", rail(p + "on", name, refresh))
-    card.style.setProperty("--accent", color)
+    card.dataset.themeEffect = key
+    card.style.setProperty("--accent", themeColor(section, "RotaryColor", color))
     function plot(keys, draw, base = 1) {
       const c = graph()
       ui.watchStereo(keys.map(k => p + k), (_, normalized, right) => {
         const args = keys.map(k => normalized(p + k))
         trace(c, range(201).map(i => [i / 200, draw(i / 200, ...args)]),
-          right ? "#40c4ff" : color, base, right ? 0.18 : 0.58, !right)
+          right ? themeColor(section, "ModulationMeterRight", "#40c4ff") : color, base, right ? 0.18 : 0.58, !right, right ? undefined : section)
       })
       if (keys.length >= 2) xy(c, p + keys[0], p + keys[1])
       return c
@@ -229,7 +236,7 @@ export function rack(ui) {
               : (i % 4 < 2 ? first : second) * (1 - t) +
                 ((first + second) * t) / 2 +
                 0.03 * read("mod_depth") * (1 + 0.5 * Math.sin(2 * Math.PI * phase))
-          ctx.fillStyle = i % 2 ? "#9273df" : color
+          ctx.fillStyle = themeColor(section, "ChorusBarColor", i % 2 ? "#9273df" : color)
           ctx.globalAlpha = 0.44
           ctx.beginPath()
           ctx.roundRect((bar.width * delay) / 0.07 - 10, 55, 20, 110, 6)
@@ -392,10 +399,11 @@ export function rack(ui) {
               i / (eqFrequencies.length - 1),
               0.5 - curves.reduce((db, response) => db + response(frequency), 0) / eqHeight,
             ]),
-            right ? "#40c4ff" : color,
+            right ? themeColor(section, "ModulationMeterRight", "#40c4ff") : color,
             1,
             0,
             !right,
+            right ? undefined : section,
           )
         },
       )
@@ -571,10 +579,11 @@ export function rack(ui) {
               const db = 10 * Math.log10((((a + low.power) / (1 + a)) * (b + high.power)) / (1 + b))
               return [x, (2.4 - db) / 10.8]
             }),
-            right ? "#40c4ff" : color,
+            right ? themeColor(section, "ModulationMeterRight", "#40c4ff") : color,
             0,
             right ? 0.18 : 0.5,
             !right,
+            right ? undefined : section,
           )
         },
       )
@@ -621,7 +630,8 @@ export function rack(ui) {
       },
       "effect-choice",
     )
-    item.style.setProperty("--accent", color)
+    item.dataset.themeEffect = key
+    item.style.setProperty("--accent", themeColor(effectSection(key), "PowerButtonOn", color))
     item.append(icon)
     item.setAttribute("aria-pressed", !!value(k))
     item.title = "Toggle " + name + " · Drag to reorder"
@@ -655,6 +665,118 @@ export function rack(ui) {
   return [list, chain]
 }
 
+// Preserve the engine's destination IDs, including any new global controls.
+function destinationGroups(targets) {
+  const sections = [
+    [["", "Global"]],
+    [["osc_1", "Oscillator 1"], ["osc_2", "Oscillator 2"], ["osc_3", "Oscillator 3"],
+      ["sample", "Sample"], ["filter_1", "Filter 1"], ["filter_2", "Filter 2"], ["filter_fx", "Filter FX"]],
+    [["lfo", "LFOs"], ["random", "Randoms"], ["env", "Envelopes"], ["modulation", "Mod Matrix"]],
+    effects.filter(([key]) => key !== "filter_fx"),
+  ]
+  const groups = sections.flatMap(section => section.map(([prefix, label], index) =>
+    ({ prefix, label, divider: index === 0 && prefix !== "", keys: [] })))
+  for (const key of targets) {
+    const group = groups.find(g => key.startsWith(g.prefix + "_")) ?? groups[0]
+    group.keys.push(key)
+  }
+  const order = new Intl.Collator("en", { numeric: true })
+  for (const group of groups) group.keys.sort(order.compare)
+  return groups.filter(g => g.keys.length)
+}
+
+function destinationButton(ui, groups, slot, update) {
+  const { button, group, params, prettify, showPopup } = ui
+  const label = key => params[key]?.name?.replace("Oscillator ", "Osc ").replace("Filter fx ", "Filter FX ") || prettify(key)
+  const inactive = ui.patch.inactiveRoutes.includes(slot.index)
+  const trigger = button(inactive ? "Inactive · " + prettify(slot.destination) : label(slot.destination) || "–",
+    open, "destination")
+  trigger.value = slot.destination
+  trigger.setAttribute("aria-label", "Destination " + (slot.index + 1))
+  trigger.setAttribute("aria-haspopup", "dialog")
+  if (inactive) {
+    trigger.title = "Unavailable in this engine · " + slot.destination
+    trigger.classList.add("inactive-route")
+  }
+  function open() {
+    const left = group("destination-groups"), right = group("destination-options")
+    const menu = group("destination-picker", left, right)
+    menu.setAttribute("role", "dialog")
+    menu.setAttribute("aria-label", "Choose destination")
+    let current
+    function pick(key) {
+      menu.remove()
+      trigger.focus({ preventScroll: true })
+      if (trigger.value === key) return
+      trigger.value = key
+      trigger.textContent = label(key) || "–"
+      update()
+    }
+    function show(category) {
+      if (current === category) return
+      current = category
+      for (const b of left.children) b.setAttribute("aria-pressed", b.textContent === category.label)
+      right.replaceChildren(...category.keys.map(key => {
+        const b = button(label(key), () => pick(key))
+        b.dataset.target = key
+        b.title = b.textContent
+        b.setAttribute("aria-pressed", key === trigger.value)
+        return b
+      }))
+      right.scrollTop = 0
+      right.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" })
+    }
+    const clear = button("–", () => pick(""))
+    clear.setAttribute("aria-label", "Clear destination")
+    left.append(clear)
+    for (const category of groups) {
+      const b = button(category.label, () => show(category))
+      b.classList.toggle("divider", category.divider)
+      b.onpointerenter = b.onfocus = () => show(category)
+      left.append(b)
+    }
+    const active = pane => pane.querySelector('[aria-pressed="true"]') || pane.firstChild
+    menu.onkeydown = e => {
+      const pane = e.target.parentElement
+      const buttons = [...pane.children]
+      const index = buttons.indexOf(e.target)
+      const actions = {
+        ArrowDown: buttons[(index + 1) % buttons.length],
+        ArrowUp: buttons[(index + buttons.length - 1) % buttons.length],
+        Home: buttons[0], End: buttons.at(-1),
+        ArrowLeft: active(left), ArrowRight: active(right),
+      }
+      if (e.key === "Escape" || e.key === "Tab") {
+        menu.remove()
+        trigger.focus({ preventScroll: true })
+        return
+      }
+      if (Object.hasOwn(actions, e.key)) {
+        e.preventDefault()
+        actions[e.key].focus()
+      }
+    }
+    showPopup(trigger, menu, true)
+    show(groups.find(g => g.keys.includes(trigger.value)) || groups[0])
+    active(left).focus({ preventScroll: true })
+  }
+  return trigger
+}
+
+function stereoSwitch(toggle, key) {
+  const control = toggle(key, "", "switch stereo-switch")
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+  icon.setAttribute("viewBox", "0 0 24 24")
+  icon.setAttribute("aria-hidden", "true")
+  const path = document.createElementNS(icon.namespaceURI, "path")
+  path.setAttribute("fill", "currentColor")
+  path.setAttribute("d", "M1 13v-1a11 11 0 0 1 22 0v1h-2.5v-1a8.5 8.5 0 0 0-17 0v1Z " +
+    "M5 13a4 4 0 0 0 0 9Z M6 13h2v9H6Z M19 13a4 4 0 0 1 0 9Z M16 13h2v9h-2Z")
+  icon.append(path)
+  control.append(icon)
+  return control
+}
+
 let selected = 0,
   sort = "index",
   direction = 1
@@ -679,7 +801,7 @@ export function matrix(ui) {
     render,
   } = ui
   const sources = ["", ...patch.sources],
-    targets = ["", ...patch.targets]
+    groups = destinationGroups(patch.targets)
   const head = group("matrix-head"),
     body = group("matrix-body")
   const slots = range(64).map((i) => ({ index: i, source: "", destination: "", ...patch.routes[i] }))
@@ -722,7 +844,7 @@ export function matrix(ui) {
       p = "modulation_" + (i + 1) + "_"
     function update() {
       const source = sources[+from.value],
-        destination = to.value === "inactive" ? slot.destination : targets[+to.value]
+        destination = to.value
       if (source && destination) {
         selected = i
         message({ route: i, source, destination, ...(!slot.source ? { amount: 0.25 } : {}) })
@@ -734,20 +856,7 @@ export function matrix(ui) {
       sources.indexOf(slot.source),
       update,
     )
-    const to = select(
-      "Destination " + (i + 1),
-      targets.map((k) => params[k]?.name?.replace("Oscillator ", "Osc ") || "–"),
-      targets.indexOf(slot.destination),
-      update,
-    )
-    if (patch.inactiveRoutes.includes(i)) {
-      const inactive = new Option("Inactive · " + prettify(slot.destination), "inactive", true, true)
-      inactive.disabled = true
-      to.add(inactive)
-      to.value = "inactive"
-      to.title = "Unavailable in this engine · " + slot.destination
-      to.classList.add("inactive-route")
-    }
+    const to = destinationButton(ui, groups, slot, update)
     const morph = control(graph("morph", 80, 80), p + "power")
     watch([p + "power"], () => {
       const n = value(p + "power")
@@ -757,7 +866,7 @@ export function matrix(ui) {
           0.1 + (0.8 * j) / 40,
           0.9 - 0.8 * (n ? Math.expm1((n * j) / 40) / Math.expm1(n) : j / 40),
         ]),
-        "#b08bff",
+        themeColor("ModulationMatrix", "LineColor", "#b08bff"),
         1,
         0,
       )
@@ -767,7 +876,7 @@ export function matrix(ui) {
       toggle(p + "bypass", i + 1, "slot"),
       from,
       toggle(p + "bipolar", "↔", "switch"),
-      toggle(p + "stereo", "Ω", "switch"),
+      stereoSwitch(toggle, p + "stereo"),
       morph,
       slider(p + "amount"),
       to,

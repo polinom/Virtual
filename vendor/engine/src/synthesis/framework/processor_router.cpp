@@ -33,7 +33,6 @@ namespace vital {
       global_feedback_order_(new std::vector<const Feedback*>()),
       global_changes_(new int(0)), local_changes_(0),
       dependencies_(new CircularQueue<const Processor*>(kMaxModulationConnections)),
-      dependencies_visited_(new CircularQueue<const Processor*>(kMaxModulationConnections)),
       dependency_inputs_(new CircularQueue<const Processor*>(kMaxModulationConnections)) { }
 
   ProcessorRouter::ProcessorRouter(const ProcessorRouter& original) :
@@ -397,8 +396,8 @@ namespace vital {
 
   void ProcessorRouter::getDependencies(const Processor* processor) const {
     dependencies_->clear();
-    dependencies_visited_->clear();
     dependency_inputs_->clear();
+    if (!processor) return;
     const Processor* context = getContext(processor);
 
     dependency_inputs_->ensureSpace();
@@ -407,26 +406,27 @@ namespace vital {
       const Processor* dependency = getContext(dependency_inputs_->at(i));
 
       if (dependency) {
-        if (!dependencies_->contains(dependency)) {
+        if (!dependency->visited_context_) {
+          dependency->visited_context_ = true;
           dependencies_->ensureSpace();
           dependencies_->push_back(dependency);
         }
 
         for (int j = 0; j < dependency_inputs_->at(i)->numInputs(); ++j) {
           const Input* input = dependency_inputs_->at(i)->ownedInput(j);
-          if (input->source && input->source->owner && !dependencies_visited_->contains(input->source->owner)) {
+          if (input->source && input->source->owner && !input->source->owner->visited_input_) {
+            input->source->owner->visited_input_ = true;
             dependency_inputs_->ensureSpace();
             dependency_inputs_->push_back(input->source->owner);
-
-            if (!dependencies_visited_->contains(input->source->owner)) {
-              dependencies_visited_->ensureSpace();
-              dependencies_visited_->push_back(input->source->owner);
-            }
           }
         }
       }
     }
 
+    // Virtual, 22 Dec 2026. Avoid repeated linear membership scans when
+    // building a patch. Clear scratch marks before any parent traversal.
+    for (auto* input : *dependency_inputs_) input->visited_input_ = false;
+    for (auto* node : *dependencies_) node->visited_context_ = false;
     dependencies_->removeAll(context);
   }
 } // namespace vital

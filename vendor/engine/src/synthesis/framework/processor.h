@@ -312,6 +312,10 @@ namespace vital {
       std::shared_ptr<std::vector<Input*>> inputs_;
       std::shared_ptr<std::vector<Output*>> outputs_;
 
+      // Virtual, 22 Dec 2026. Scratch marks for a synchronous graph traversal.
+      friend class ProcessorRouter;
+      mutable bool visited_input_ = false;
+      mutable bool visited_context_ = false;
       ProcessorRouter* router_;
 
       static const Output null_source_;

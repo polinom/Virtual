@@ -797,3 +797,59 @@
 #bank-remove {
   color: #ffb1a7;
 }
+
+/* Reserve a fixed slot for download state without shifting the metadata columns. */
+#folders [data-cloud]::after, .patch[data-cloud] b::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-left: auto;
+  background: #ba9bff;
+  mask: var(--cloud-icon) center / contain no-repeat;
+}
+.patch[data-cloud] b::before { margin: -2px 7px 0 0 }
+[data-cloud] {
+  --cloud-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.8'%3E%3Cpath d='M6 17a5 5 0 0 1-1-9 7 7 0 0 1 13 1 4 4 0 0 1 0 8M12 11v10m-4-4 4 4 4-4'/%3E%3C/svg%3E");
+}
+[data-cloud="local"] {
+  --cloud-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m7 12 4 4 6-8'/%3E%3C/svg%3E");
+}
+#folders [data-cloud="local"]::after, .patch[data-cloud="local"] b::before { background: #45e6c4 }
+#folders [data-cloud="partial"]::after { background: #ffc671 }
+#folders [data-cloud="remote"][aria-pressed="true"]::after { background: white }
+#folders [data-cloud="partial"][aria-pressed="true"]::after { background: #422400 }
+.preset-row { content-visibility: auto; contain-intrinsic-height: var(--row) }
+#cloud-dialog {
+  width: 360px;
+  padding: 19px;
+  background: #272c30;
+  color: #eee;
+  border: 1px solid #65696e;
+  border-radius: 8px;
+  box-shadow: 0 14px 40px #0008;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#cloud-dialog::backdrop { background: #10141899 }
+#cloud-dialog strong { font-size: 15px; font-weight: 500 }
+#cloud-dialog p { color: #c7ccce; margin: 14px 0; line-height: 1.5 }
+#cloud-dialog progress { width: 100%; accent-color: #b189ff; margin-bottom: 15px }
+#cloud-dialog footer { display: flex; justify-content: end; gap: 8px }
+#cloud-dialog button { background: #41484c; border-radius: 5px; padding: 7px 14px }
+#cloud-dialog .confirm { background: #a881f4; color: #161320 }
+#cloud-dialog button:hover { filter: brightness(1.15) }
+#cloud-dialog button:disabled { opacity: .55 }
+#choices { overflow-anchor: none }
+/* Row containment clips an outer focus outline to a single vertical edge.
+   Keep keyboard focus visible inside the button, including on favorites. */
+.preset-row button:focus-visible { outline: none }
+.preset-row .patch:focus-visible b {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+#catalog .favorite:focus-visible { background: #514568; color: white }
+.preset-row.loading-preset { background: #433b55 }
+.loading-preset .patch { color: white }
